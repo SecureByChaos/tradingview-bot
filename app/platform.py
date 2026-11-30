@@ -1005,6 +1005,7 @@ def get_open_trades_with_ticks(db: Session, tick_limit: int = 20) -> list[dict[s
                 "investment_amount": trade.investment_amount,
                 "current_premium": trade.current_premium,
                 "pnl_percent": trade.pnl_percent,
+                "mfe_percent": trade.mfe_percent,
                 "entry_time_ist": format_ist(trade.entry_time),
                 "history": history,
             }

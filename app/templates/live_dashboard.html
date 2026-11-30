@@ -157,6 +157,12 @@ function renderTrades(trades) {
     const modeBadge = trade.mode === 'LIVE'
       ? ' <span class="badge text-bg-danger" title="Real order, not paper">LIVE</span>'
       : '';
+    // Peak MFE is omitted (not shown as 0%) until the trade has ticked at
+    // least once since open -- matches db_models.StrategyTrade.mfe_percent's
+    // own null-means-not-recorded convention.
+    const mfeFigure = (trade.mfe_percent === null || trade.mfe_percent === undefined)
+      ? ''
+      : '<div><div class="label">Peak (MFE)</div><div class="value profit" title="Best this trade has traded, as % of entry premium">+' + trade.mfe_percent + '%</div></div>';
     return '<div class="trade-card">' +
       '<div class="trade-card-header"><strong>' + trade.index_display_name + ' ' + trade.strike + ' · ' + trade.position_label + '</strong>' +
       '<span class="badge text-bg-success">Open</span>' + sourceBadge + modeBadge + '</div>' +
@@ -166,6 +172,7 @@ function renderTrades(trades) {
       '<div><div class="label">Capital (₹)</div><div class="value">₹' + (trade.investment_amount || 0).toFixed(2) + '</div></div>' +
       '<div><div class="label">Current</div><div class="value">' + trade.current_premium + '</div></div>' +
       '<div><div class="label">Live P&amp;L</div><div class="value ' + cls + '">' + sign + trade.pnl_percent + '%</div></div>' +
+      mfeFigure +
       '</div>' +
       '<div class="trade-chart-wrap"><canvas id="chart-' + trade.trade_id + '" role="img" aria-label="Premium chart for ' + trade.index_display_name + ' ' + trade.position_label + '"></canvas></div>' +
       '</div>';

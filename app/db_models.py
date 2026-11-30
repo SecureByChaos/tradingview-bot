@@ -654,6 +654,25 @@ class StrategyTrade(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
+    @property
+    def mfe_percent(self) -> float | None:
+        """Running Maximum Favorable Excursion, as a percent of entry premium.
+
+        Every trade in this app is long (only BUY_CE/BUY_PE ever opens a
+        position -- see CLAUDE.md's "Exit paths" table), so the best price
+        ever seen is highest_price, tracked unconditionally on every 30s
+        monitor tick by app.multi_strategy.monitor_open_trades (and the
+        equivalent per-strategy monitors for AUTONOMOUS_AI/AGENTIC_AI). This
+        is a live, read-only view of that column -- 30 Nov 2026, "I want live
+        highest mfe to display for every trade" -- not a new tracking
+        mechanism. None on a trade with no highest_price yet (hasn't ticked
+        once since open) rather than a fabricated 0.0, same "null means not
+        recorded" convention as every other derived field in this model.
+        """
+        if self.highest_price is None or not self.entry_price:
+            return None
+        return round((self.highest_price - self.entry_price) / self.entry_price * 100, 2)
+
 
 class StrategyTradeTick(Base):
     """Periodic premium samples for an open StrategyTrade, recorded on the
