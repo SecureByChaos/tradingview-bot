@@ -91,6 +91,39 @@ def _origination_trades_between(db: Session, start: date, end: date) -> list[Str
     )
 
 
+def _autonomous_ai_trades_between(db: Session, start: date, end: date) -> list[StrategyTrade]:
+    # origin == "AUTONOMOUS_AI" exactly -- a single fixed value, not a
+    # provider-suffixed family like AI_ORIGIN_%, so == not LIKE.
+    return list(
+        db.scalars(
+            select(StrategyTrade)
+            .where(
+                StrategyTrade.status == TradeStatus.CLOSED,
+                func.date(StrategyTrade.exit_time) >= start.isoformat(),
+                func.date(StrategyTrade.exit_time) <= end.isoformat(),
+                StrategyTrade.origin == "AUTONOMOUS_AI",
+            )
+            .order_by(StrategyTrade.exit_time)
+        )
+    )
+
+
+def _agentic_ai_trades_between(db: Session, start: date, end: date) -> list[StrategyTrade]:
+    # origin == "AGENTIC_AI" exactly, same reasoning as above.
+    return list(
+        db.scalars(
+            select(StrategyTrade)
+            .where(
+                StrategyTrade.status == TradeStatus.CLOSED,
+                func.date(StrategyTrade.exit_time) >= start.isoformat(),
+                func.date(StrategyTrade.exit_time) <= end.isoformat(),
+                StrategyTrade.origin == "AGENTIC_AI",
+            )
+            .order_by(StrategyTrade.exit_time)
+        )
+    )
+
+
 def _reviews_with_outcome_between(db: Session, start: date, end: date) -> list[AITradeReview]:
     return list(
         db.scalars(
@@ -439,6 +472,8 @@ def _template_narrative(report_label: str, period_label: str, stats: dict[str, A
         return _template_pattern_narrative(period_label, stats)
     if "by_provider" in stats:
         return _template_origination_narrative(period_label, stats)
+    if "autonomous_stats" in stats and "agentic_stats" in stats:
+        return _template_daily_narrative(period_label, stats)
     lines = [f"{report_label.title()} for {period_label}."]
     total = stats.get("total_trades", 0)
     if not total:
@@ -468,6 +503,49 @@ def _template_narrative(report_label: str, period_label: str, stats: dict[str, A
     lines.extend(_market_alignment_narrative_lines(stats.get("market_alignment")))
     lines.append("(Generated from raw statistics; configure an AI provider in AI Settings for a narrative summary.)")
     return "\n".join(lines)
+
+
+def _template_daily_narrative(period_label: str, stats: dict[str, Any]) -> str:
+    """Daily's own template-fallback narrative (30 Nov 2026) -- Daily no
+    longer carries a top-level SIGNAL population or origination_stats (see
+    generate_daily_summary's own docstring), so it needs its own dispatch
+    branch rather than falling into the generic SIGNAL-shaped path below,
+    which would read an empty top-level stats dict and wrongly report "no
+    closed trades" even on a day Autonomous AI/Agentic AI both traded."""
+    lines = [f"Daily Summary for {period_label}."]
+    lines.extend(_strategy_narrative_lines("Autonomous AI", stats.get("autonomous_stats")))
+    lines.extend(_strategy_narrative_lines("Agentic AI", stats.get("agentic_stats")))
+    lines.extend(_market_alignment_narrative_lines(stats.get("market_alignment")))
+    lines.append("(Generated from raw statistics; configure an AI provider in AI Settings for a narrative summary.)")
+    return "\n".join(lines)
+
+
+def _strategy_narrative_lines(label: str, trade_stats: dict[str, Any] | None) -> list[str]:
+    """Generic one-paragraph summary for a single origin's _trade_stats()
+    output -- used by Daily's template fallback for Autonomous AI/Agentic AI,
+    each its own structurally separate population (own fixed origin value),
+    reported as its own paragraph rather than merged, same convention
+    _origination_narrative_lines already established for AI Origination."""
+    if trade_stats is None:
+        return []
+    total = trade_stats.get("total_trades", 0)
+    if not total:
+        return [f"No closed {label} trades were recorded in this period."]
+    lines = [
+        f"{label}: {total} trades, {trade_stats.get('wins', 0)} wins, "
+        f"{trade_stats.get('losses', 0)} losses, win rate {trade_stats.get('win_rate', 0)}%, "
+        f"net P&L {trade_stats.get('net_pnl', 0)}."
+    ]
+    by_strategy = trade_stats.get("by_strategy", {})
+    if trade_stats.get("best_strategy") and len(by_strategy) > 1:
+        best = by_strategy.get(trade_stats["best_strategy"], {})
+        lines.append(
+            f"Best performing {label} breakdown: {trade_stats['best_strategy']} "
+            f"(net P&L {best.get('net_pnl', 0)}, win rate {best.get('win_rate', 0)}%)."
+        )
+    if trade_stats.get("max_consecutive_losses", 0) >= 2:
+        lines.append(f"{label} longest losing streak in the period: {trade_stats['max_consecutive_losses']} trades.")
+    return lines
 
 
 def _market_alignment_narrative_lines(market_alignment: list[dict[str, Any]] | None) -> list[str]:
@@ -607,7 +685,10 @@ def _generate_narrative(db: Session, report_label: str, period_label: str, stats
             "Call out the best and worst performing strategies, notable win-rate patterns, and any risk "
             "concerns such as loss streaks or a low win rate. If an origination_stats block is present, "
             "summarize AI Origination's performance for the period as its own point -- it is a separate "
-            "population from the strategy trades above, not a strategy itself. If a market_alignment block "
+            "population from the strategy trades above, not a strategy itself. If autonomous_stats and "
+            "agentic_stats blocks are present instead (Daily reports only -- Daily is scoped to only these "
+            "two live strategies, with no general strategy/origination numbers), summarize each as its own "
+            "point using that label, not as a generic 'strategy'. If a market_alignment block "
             "is present (Daily reports only), summarize per index whether Autonomous AI's CE/PE trade lean "
             "matched that day's actual market direction (the alignment field), as its own point. If a data "
             "point is missing or zero, do not speculate about the reason."
@@ -652,19 +733,25 @@ def _save_report(
 
 
 def generate_daily_summary(db: Session, report_date: date | None = None) -> AIReport:
+    """Scoped to Autonomous AI and Agentic AI only (30 Nov 2026, explicit
+    instruction) -- these are the only two strategies actually trading right
+    now, and generating a narrative over SIGNAL/AI Origination populations
+    (largely idle: TradingView signals off, AI Origination not the focus) was
+    pure wasted LLM prompt tokens on every run. Deliberately Daily-only, per
+    the instruction's own wording -- Weekly/Monthly/Pattern Discovery keep
+    their existing SIGNAL + origination_stats shape unchanged, both the
+    generator functions below and _template_narrative's dispatch for them."""
     day = report_date or today_ist()
-    trades = _closed_trades_between(db, day, day)
-    # origination_stats is nested under its own key rather than merged into
-    # the SIGNAL trade population above -- AI Origination trades have no
-    # StrategyConfig-backed strategy name and are a structurally separate
-    # population (see CLAUDE.md, "The origin field is the isolation
-    # mechanism"). Nesting under a distinct key (not "trade_stats", which
-    # _template_narrative's dispatch already reserves for Pattern Discovery)
-    # keeps the existing flat top-level stats -- and every existing reader of
-    # this report type -- unaffected.
-    origination_trades = _origination_trades_between(db, day, day)
-    stats = _trade_stats(trades)
-    stats["origination_stats"] = _origination_trade_stats(origination_trades)
+    autonomous_trades = _autonomous_ai_trades_between(db, day, day)
+    agentic_trades = _agentic_ai_trades_between(db, day, day)
+    # Each nested under its own key rather than merged into one trade list --
+    # same reasoning origination_stats already established: these are
+    # structurally separate populations (see CLAUDE.md, "The origin field is
+    # the isolation mechanism"), reported as two distinct paragraphs.
+    stats = {
+        "autonomous_stats": _trade_stats(autonomous_trades),
+        "agentic_stats": _trade_stats(agentic_trades),
+    }
     # 22 Sep 2026: "implement this in the portal end of the day" -- the live
     # dashboard's market-alignment comparison (19 Sep) is scoped to "today"
     # and disappears once the date rolls over. Daily-only, not Weekly/Monthly/

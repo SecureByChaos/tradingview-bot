@@ -295,6 +295,64 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Daily Summary report scoped down to Autonomous AI and Agentic AI only -- SIGNAL and AI Origination dropped (30 Nov 2026)
+
+**Requested**: "In daily summary report we have only two strategies autonomous ai and agentic ai. Remove report for
+everything else. It will save the ai tokens." Scoped explicitly to Daily only, per the request's own wording --
+Weekly, Monthly and Pattern Discovery are completely untouched and still report on SIGNAL + AI Origination exactly
+as before (25 Aug 2026's "make AI Origination part of every summary" entry).
+
+**Before this, Daily actually reported on SIGNAL (rule-based strategies) as its own top-level population plus
+`origination_stats` (AI Origination) nested alongside it, with `market_alignment` (Autonomous AI only, 22 Sep 2026)
+as a third, narrower addition -- Agentic AI appeared nowhere in Daily at all.** With TradingView's webhook alert
+disabled (28 Nov 2026, same week) SIGNAL produces zero new trades, and AI Origination is this project's least
+currently-emphasized subsystem -- generating a narrative that summarizes two largely-idle populations every single
+day was pure wasted LLM prompt tokens, exactly the inefficiency flagged.
+
+**Implementation** (`app/reports.py`): `generate_daily_summary` no longer calls `_closed_trades_between`/
+`_origination_trades_between` at all. Two new, exactly-parallel query helpers --
+`_autonomous_ai_trades_between`/`_agentic_ai_trades_between` (`origin ==` exact match, both single fixed values
+not provider-suffixed families, same shape as `_closed_trades_between`/`_origination_trades_between`) -- feed
+`stats["autonomous_stats"]`/`stats["agentic_stats"]`, each computed via the existing, fully generic `_trade_stats()`
+(unchanged -- it already worked on any list of `StrategyTrade` rows, so no new stats-computation code was needed).
+Nested under their own keys rather than merged into one combined trade list, same reasoning `origination_stats`
+already established: each is its own structurally separate population (own fixed `origin` value), reported as
+its own paragraph. `market_alignment` is untouched -- still Autonomous-AI-specific, still Daily-only, still adds
+real information beyond the new `autonomous_stats` block (index-direction-alignment, not just trade P&L).
+
+**New template-fallback narrative branch, not a patch to the existing one.** Daily's stats shape no longer has a
+top-level `total_trades`/`by_strategy` (the generic fallback branch's only population before this) --
+`_template_narrative`'s dispatch gained a third branch (`"autonomous_stats" in stats and "agentic_stats" in
+stats`) routing to new `_template_daily_narrative`, checked before the pre-existing generic branch so Weekly/
+Monthly (which still produce the old top-level-SIGNAL shape) are completely unaffected. New `_strategy_narrative_
+lines(label, trade_stats)` is a generic one-paragraph renderer over any `_trade_stats()` output -- used for both
+Autonomous AI and Agentic AI rather than writing two near-duplicate functions, mirroring (not reusing directly)
+`_origination_narrative_lines`'s own shape. The OpenAI-narrative prompt gained one clause telling the model to
+treat `autonomous_stats`/`agentic_stats` as their own named points (Daily reports only) rather than generic
+"strategy" numbers, alongside the pre-existing `origination_stats`/`market_alignment` clauses (still correct
+verbatim for Weekly/Monthly, which still produce those keys).
+
+9 tests changed in `tests/test_daily_report_origination.py`: the three tests asserting Daily's *old* shape
+(`total_trades`/`origination_stats` present on `generate_daily_summary`'s own output) replaced with their
+`autonomous_stats`/`agentic_stats` equivalents, including a population seeded with all four origins at once to
+prove SIGNAL/AI Origination trades are now completely invisible to Daily's stats regardless of whether they
+exist that day, a zero-Autonomous-AI/zero-Agentic-AI-both-empty case, the Agentic-AI-present-with-zero-Autonomous-
+AI regression (mirrors the old origination early-return bug this project has hit before), and one new direct
+`_template_narrative` dispatch test for the new branch. Every Weekly/Monthly/Pattern Discovery/market_alignment
+test in the same file is untouched and still passes unmodified -- confirms those three report types and the
+market-alignment feature are genuinely unaffected. Full suite: 1412 passed (was 1410, net +2: three tests removed,
+six added). `python -c "import app.main"` imports cleanly.
+
+**Not verified live** -- this sandbox cannot call a real AI provider to observe how the model's own narrative
+actually reads with the new prompt clause. After deploying, confirm the next real 16:00 IST Daily Summary (`ai-
+daily-summary` job) produces a report whose raw `stats_json` has `autonomous_stats`/`agentic_stats`/
+`market_alignment` keys only (no `total_trades`/`origination_stats` at the top level), and that the narrative text
+-- AI-generated or template-fallback -- actually names Autonomous AI and Agentic AI by label rather than reading
+as a generic, unlabeled "strategy" summary. Re-enabling the TradingView webhook alert (currently disabled,
+separately from this change) does not alter this report's scope going forward -- SIGNAL trades will simply keep
+accumulating invisibly to Daily, same as AI Origination's own trades already do today, unless this scoping is
+explicitly revisited later.
+
 ### Pre-market briefing -- support/resistance levels + a real overnight global-markets headline read, feeding Agentic AI's News Agent (28 Nov 2026)
 
 **Requested**: after a same-day review of a real Agentic AI Nifty 50 trade that lost -25.84% (see the entry
