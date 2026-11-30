@@ -295,6 +295,54 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Live Maximum Favorable Excursion (peak) now shown for every open trade, on every page that shows one (30 Nov 2026)
+
+**Requested**: "I want live highest mfe to display for every trade. Is it doable?" Yes, trivially -- the
+underlying data (`StrategyTrade.highest_price`) is already tracked correctly and unconditionally for every
+long trade (every trade in this app is long; only `BUY_CE`/`BUY_PE` ever opens a position), updated every
+30 seconds by the shared `monitor_open_trades` tick. The 24 Aug 2026 `lowest_price` fix above confirmed this
+directly: that entry fixed the mirror-image short-side branch, which was unreachable dead code, and
+confirmed `highest_price` tracking on the long side "has never stopped working." The only gap was display --
+no page showed it.
+
+**"Every trade" spans five separate UI surfaces in this app's current architecture, not one.** The main
+dashboard's Active Trades panel (`get_open_trades_with_ticks()` in `app/platform.py`, `/`, polled every 10s)
+covers only `origin == SIGNAL` or `LIKE 'AI_ORIGIN_%'` -- Autonomous AI, Agentic AI, Quick Scalp, and
+Validated Signal each have their own separate dedicated page with their own separate open-position card
+(`/autonomous-ai`, `/agentic-ai`, `/quick-scalp`, `/validated-signal`), per this project's established
+one-page-per-strategy convention. Did all five rather than ask which one was meant, since "every trade"
+already states the intended scope and the fix is identical and low-risk on each.
+
+**Implementation**: new `StrategyTrade.mfe_percent` property (`app/db_models.py`) --
+`round((highest_price - entry_price) / entry_price * 100, 2)`, `None` (not a fabricated 0.0) when
+`highest_price` hasn't been recorded yet, same "null means not recorded" convention as every other derived
+field on this model. One shared computation rather than re-deriving the formula per page -- the formula
+itself already existed, duplicated, in `app/multi_strategy.py` (x4), `app/ai/autonomous.py`, and
+`app/ai/agentic.py` for their own internal exit-logic use; this adds a read-only display-layer property,
+touching none of those call sites or any exit/trailing logic.
+
+- **Main dashboard** (`get_open_trades_with_ticks()`): output dict gained a `mfe_percent` key; the dashboard
+  returns dicts, not ORM objects, so this is the one place the property needed explicit wiring into the
+  function's own shape. `live_dashboard.html`'s trade-card JS renders a new "Peak (MFE)" figure, omitted
+  entirely (not shown as 0%) when `null`.
+- **Autonomous AI / Agentic AI / Quick Scalp / Validated Signal pages**: their platform query functions
+  (`get_autonomous_ai_trades()` etc.) already return raw `StrategyTrade` ORM objects straight to Jinja, so
+  `trade.mfe_percent` was usable directly with zero Python changes -- each page's open-position card
+  template gained one new line (`{% if trade.mfe_percent is not none %}...{% endif %}`) in the identical
+  position, right after the existing P&L line, matching the shared card shape all four templates already
+  use near-verbatim.
+
+5 new tests (`tests/test_live_mfe_display.py`): the property's core computation against a hand-computed
+example, the `None`-when-never-ticked case, rounding, the zero-MFE-but-ticked case (a trade that's ticked
+but never moved favorably is `0.0`, distinct from `None`), and `get_open_trades_with_ticks()` actually
+surfacing the field in its output dict for both a trade with a real peak and a freshly-opened one. Full
+suite: 1417 passed (was 1412). `python -c "import app.main"` imports cleanly.
+
+**Not verified live** -- this sandbox has no browser and no real open trade to screenshot. After deploying,
+confirm "Peak (MFE)" renders correctly on the main dashboard and on each of the four strategy pages for a
+real open position, and that it's correctly absent (not showing `+0%` or `null`) on a trade that opened
+within the last 30 seconds and hasn't ticked yet.
+
 ### Daily Summary report scoped down to Autonomous AI and Agentic AI only -- SIGNAL and AI Origination dropped (30 Nov 2026)
 
 **Requested**: "In daily summary report we have only two strategies autonomous ai and agentic ai. Remove report for

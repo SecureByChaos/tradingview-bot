@@ -52,6 +52,7 @@
         <div>Entry: {{ trade.entry_price }} · Current: {{ trade.current_premium or trade.entry_price }}</div>
         <div>Spot entry: {{ trade.spot_at_entry }} · Spot stop: {{ trade.structural_stop_level }} · Spot target: {{ trade.structural_target_level }}</div>
         <div class="{% if (trade.pnl_percent or 0) >= 0 %}profit{% else %}loss{% endif %}">{{ "%.2f"|format(trade.pnl_percent or 0) }}%</div>
+        {% if trade.mfe_percent is not none %}<div class="text-muted" style="font-size:0.85em;" title="Best this trade has traded, as % of entry premium">Peak (MFE): <span class="profit">+{{ trade.mfe_percent }}%</span></div>{% endif %}
         <div class="text-muted mt-2" style="font-size:0.85em;">{{ trade.ai_reasoning }}</div>
         <div class="text-muted" style="font-size:0.85em;">Opened {{ trade.entry_time|ist }}</div>
       </div>
