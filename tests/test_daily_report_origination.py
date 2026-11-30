@@ -60,52 +60,88 @@ def _trade(**overrides) -> StrategyTrade:
     return StrategyTrade(**fields)
 
 
-def test_generate_daily_summary_includes_origination_stats_alongside_signal_stats():
+# ---------------------------------------------------------------------------
+# 30 Nov 2026: "Daily summary should only report Autonomous AI and Agentic
+# AI, remove everything else (saves AI tokens)" -- Daily no longer computes a
+# SIGNAL population or origination_stats at all; Weekly/Monthly/Pattern
+# Discovery are untouched (see the tests further below, still asserting the
+# old shape for those three).
+# ---------------------------------------------------------------------------
+
+def test_generate_daily_summary_includes_autonomous_and_agentic_stats_only():
     db = _make_session()
     db.add(_trade(trade_id="s-1", origin="SIGNAL", profit_loss=100.0, result=TradeResult.WIN))
     db.add(_trade(
         trade_id="o-1", origin="AI_ORIGIN_OPENAI", strategy_name="AI Origination - Bank Nifty",
         profit_loss=-50.0, pnl_percent=-5.0, result=TradeResult.LOSS,
     ))
-    db.commit()
-
-    report = generate_daily_summary(db, report_date=date.today())
-
-    stats = json.loads(report.stats_json)
-    assert stats["total_trades"] == 1  # SIGNAL population, unaffected by the addition
-    assert "origination_stats" in stats
-    assert stats["origination_stats"]["total_trades"] == 1
-    assert stats["origination_stats"]["losses"] == 1
-
-
-def test_generate_daily_summary_reports_zero_origination_trades_correctly():
-    db = _make_session()
-    db.add(_trade(trade_id="s-1", origin="SIGNAL"))
-    db.commit()
-
-    report = generate_daily_summary(db, report_date=date.today())
-
-    stats = json.loads(report.stats_json)
-    assert stats["origination_stats"]["total_trades"] == 0
-
-
-def test_generate_daily_summary_includes_origination_stats_even_with_zero_signal_trades():
-    # Regression: the template-fallback narrative used to return early when
-    # there were no SIGNAL trades, which would have silently dropped any AI
-    # Origination summary for a day with AI trades but no signal trades.
-    db = _make_session()
     db.add(_trade(
-        trade_id="o-1", origin="AI_ORIGIN_CLAUDE", strategy_name="AI Origination - Nifty 50",
+        trade_id="a-1", origin="AUTONOMOUS_AI", strategy_name="Autonomous AI",
         profit_loss=75.0, pnl_percent=7.5, result=TradeResult.WIN,
+    ))
+    db.add(_trade(
+        trade_id="g-1", origin="AGENTIC_AI", strategy_name="Agentic AI - Nifty 50",
+        profit_loss=-30.0, pnl_percent=-3.0, result=TradeResult.LOSS,
     ))
     db.commit()
 
     report = generate_daily_summary(db, report_date=date.today())
 
     stats = json.loads(report.stats_json)
-    assert stats["total_trades"] == 0
-    assert stats["origination_stats"]["total_trades"] == 1
-    assert "AI Origination: 1 trades" in report.summary_text
+    # SIGNAL and AI Origination no longer appear anywhere in Daily's stats --
+    # the whole point of this change.
+    assert "total_trades" not in stats
+    assert "origination_stats" not in stats
+    assert stats["autonomous_stats"]["total_trades"] == 1
+    assert stats["autonomous_stats"]["wins"] == 1
+    assert stats["agentic_stats"]["total_trades"] == 1
+    assert stats["agentic_stats"]["losses"] == 1
+
+
+def test_generate_daily_summary_reports_zero_trades_for_both_when_none_closed():
+    db = _make_session()
+    db.add(_trade(trade_id="s-1", origin="SIGNAL"))  # ignored entirely now
+    db.commit()
+
+    report = generate_daily_summary(db, report_date=date.today())
+
+    stats = json.loads(report.stats_json)
+    assert stats["autonomous_stats"]["total_trades"] == 0
+    assert stats["agentic_stats"]["total_trades"] == 0
+    assert "No closed Autonomous AI trades were recorded in this period." in report.summary_text
+    assert "No closed Agentic AI trades were recorded in this period." in report.summary_text
+
+
+def test_generate_daily_summary_reports_agentic_trades_with_zero_autonomous_trades():
+    # Equivalent of the old origination early-return regression: confirm
+    # Agentic AI's own section still renders correctly on a day with zero
+    # Autonomous AI trades.
+    db = _make_session()
+    db.add(_trade(
+        trade_id="g-1", origin="AGENTIC_AI", strategy_name="Agentic AI - Bank Nifty",
+        profit_loss=60.0, pnl_percent=6.0, result=TradeResult.WIN,
+    ))
+    db.commit()
+
+    report = generate_daily_summary(db, report_date=date.today())
+
+    stats = json.loads(report.stats_json)
+    assert stats["autonomous_stats"]["total_trades"] == 0
+    assert stats["agentic_stats"]["total_trades"] == 1
+    assert "Agentic AI: 1 trades" in report.summary_text
+
+
+def test_template_narrative_dispatches_to_daily_shape_and_mentions_both_strategies():
+    stats = {
+        "autonomous_stats": {"total_trades": 2, "wins": 1, "losses": 1, "win_rate": 50.0, "net_pnl": 20.0, "by_strategy": {}},
+        "agentic_stats": {"total_trades": 1, "wins": 1, "losses": 0, "win_rate": 100.0, "net_pnl": 40.0, "by_strategy": {}},
+    }
+
+    text = _template_narrative("daily summary", "30 Nov 2026", stats)
+
+    assert text.startswith("Daily Summary for 30 Nov 2026.")
+    assert "Autonomous AI: 2 trades" in text
+    assert "Agentic AI: 1 trades" in text
 
 
 def test_template_narrative_mentions_origination_when_present_and_populated():
