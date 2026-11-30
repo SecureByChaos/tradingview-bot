@@ -295,6 +295,75 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Cumulative loss-pattern report, CSV-based -- scoped to Autonomous AI + Agentic AI, run weekly (30 Nov 2026)
+
+**Requested**: "when we loss the trades, i want you to analyze the reason behind it and the pattern not for
+a single but cumulative trades and propose changes." Explicitly asked for cumulative, cross-trade pattern
+analysis, not per-trade review -- this project already has that discipline for one-off incidents (the many
+dated entries above, each triggered by a specific trade or export), but no standing, repeatable process.
+Asked via `AskUserQuestion`: standing automated weekly report (chosen, over on-demand), scoped to Autonomous
+AI + Agentic AI only (chosen, over every strategy including idle ones) -- matching the same scoping the 30
+Nov Daily Summary change already settled on, since those are the only two strategies actually trading.
+
+**New `scripts/loss_pattern_report.py`** -- the CSV-shaped sibling of the existing `strategy_review.py`
+(which reads `data/trading.db` directly, for someone with server access). This one reads the Trade History
+page's own `/history/export` CSV instead, since that's the only access path this session itself has to
+production data (no DB/SSH access, only the dashboard over HTTPS -- the same mechanism the existing
+automated Agentic-AI daily pull already uses). Same questions, same discipline, two different access paths.
+
+Buckets every CLOSED trade (not just losses -- a bucket's mean P&L needs its wins too to mean anything) by:
+exit reason, index, direction (CE/PE), index x direction together (not just each alone -- a synthetic smoke
+test caught this directly: Nifty and CE separately both showed CIs crossing zero while Nifty/CE together
+was reliably worse, exactly the shape of this project's own real Agentic-AI-Nifty-BUY_CE precedent, which a
+univariate split alone would have washed out), time of day (reusing Autonomous AI's own already-validated
+window boundaries: pre-10:30 / 10:30-13:30 / 13:30-14:30 / post-14:30), and AI confidence band (reusing
+`confidence_sizing_backtest.py`'s own bins). A separate section repeats the giveback-vs-never-confirmed
+split `strategy_review.py` already established, straight off the export's own `MFE %` column -- no tick-
+table access needed here, since the export already computes it server-side (`_excursion()` in
+`dashboard_routes.py`).
+
+**Same statistical discipline as every backtest script in this project, not a new standard**: a bucket only
+gets a bootstrap 90% CI against "every other trade in that origin's population" once both sides clear
+`MIN_BUCKET_LIVE = 20`; below that it's reported `[THIN]` with its raw numbers, never promoted to a finding.
+A CI that excludes zero is a real pattern; one that crosses zero, or a bucket too thin to test, is "not yet
+enough evidence" -- as reportable an outcome as finding something, per CLAUDE.md's own standing caution
+("do not present a four-day result as established"). **Nothing in `app/` changes from this report, ever**
+-- it only reports; any change it surfaces as supported still ships as an admin-opt-in toggle with these
+exact numbers in its own tooltip, the same lifecycle every real gate in this project has gone through.
+
+**Deliberately does NOT do value-equality bucket partitioning** (a `row in bucket_rows` membership check,
+which two trades identical in every other field could silently misclassify) -- `analyze_dimension()` always
+partitions the same row list by the same predicate for both the bucket and its complement, so the split is
+provably exhaustive and mutually exclusive by construction, not by comparing values. Caught and fixed before
+shipping, via a dedicated test using two rows that differ only in the field being bucketed.
+
+13 new tests (`tests/test_loss_pattern_report.py`): origin/status filtering, the index-from-strategy-name
+split (`"Autonomous AI - Bank Nifty"` -> `"Bank Nifty"`), direction parsed from `Signal`, the time-window
+boundaries at their exact edges, the predicate-partition guarantee, the trust-minimum gate (below it no CI,
+at/above it a real CI), the bootstrap detecting a real synthetic gap and returning `None` on empty input,
+and the giveback/never-confirmed/in-between three-way split including the zero-losses case. Full suite:
+1430 (1429 passed + 1 pre-existing unrelated wall-clock flake in `test_validated_signal.py`, same one
+documented repeatedly elsewhere in this file). `python -c "import app.main"` imports cleanly.
+
+**Smoke-tested end to end against a synthetic CSV** with a deliberately planted Nifty/`BUY_CE`-loses-more
+pattern (matching this project's own real 22 Nov 2026 finding) -- confirmed the univariate `By index` and
+`By direction` sections alone both showed CIs crossing zero (exactly the washing-out risk that motivated
+adding the combined dimension), while `By index x direction` caught it cleanly (`Nifty 50/CE` reliably
+worse, `Bank Nifty/CE` reliably better, CIs excluding zero on both, `n` above the trust minimum on both).
+
+**Weekly automation**: a new scheduled task re-uses the exact login + `/history/export?filter=all&origin=all`
+curl pull the existing daily Agentic-AI-readiness check already does against `strikevault.run.place`, then
+runs this script against the downloaded CSV (this session's own repo checkout, not the production server)
+scoped to `AUTONOMOUS_AI`/`AGENTIC_AI`, and reports any `** RELIABLE **` finding plus a specific, scoped,
+admin-opt-in change proposal -- or says plainly that nothing cleared the bar yet, which is the expected,
+correct outcome most weeks at this trade volume.
+
+**Not verified against real production data** -- this sandbox has no real Trade History export to run the
+script against; everything above was confirmed on synthetic data built specifically to exercise each code
+path. After the first real weekly firing, confirm the report's bucket sizes against what `/history` itself
+shows for the same window, and watch whether any `** RELIABLE **` finding survives a second week's data
+before treating it as more than a first look.
+
 ### Live Maximum Favorable Excursion (peak) now shown for every open trade, on every page that shows one (30 Nov 2026)
 
 **Requested**: "I want live highest mfe to display for every trade. Is it doable?" Yes, trivially -- the
