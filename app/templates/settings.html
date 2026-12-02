@@ -58,6 +58,16 @@
         <div><label class="form-label">Floor %</label><input class="form-control" type="number" step="0.1" min="0.1" max="12" name="agentic_midrange_giveback_floor_percent" value="{{ settings.agentic_midrange_giveback_floor_percent }}"><div class="form-text">MFE must clear this before the trail arms. Default 2.0 -- below GIVEBACK_STOP's own 12% floor on purpose, so this mechanism covers what that one can't reach.</div></div>
         <div><label class="form-label">Protect Fraction</label><input class="form-control" type="number" step="0.01" min="0" max="1" name="agentic_midrange_giveback_ratio" value="{{ settings.agentic_midrange_giveback_ratio }}"><div class="form-text">Fraction of the peak-to-entry gain protected once armed. Default 0.60 (protects 60% of the gain, i.e. gives back at most 40%) -- looser than GIVEBACK_STOP's validated 0.30 on purpose, since a smaller move has less room before an ordinary pullback would trigger it.</div></div>
       </div>
+      <h5 class="mt-4">Autonomous AI Mid-Range Giveback Cap <span class="badge bg-warning text-dark">Not yet backtested</span></h5>
+      <div class="form-grid">
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" name="autonomous_midrange_giveback_enabled" id="autonomous_midrange_giveback_enabled" {% if settings.autonomous_midrange_giveback_enabled %}checked{% endif %}>
+          <label class="form-check-label" for="autonomous_midrange_giveback_enabled">Enable Autonomous AI mid-range giveback cap</label>
+          <div class="form-text">Fills the gap below the giveback-ratio stop's 12% floor for Autonomous AI only. Once a trade's own peak clears the floor below, its stop ratchets up to protect the configured fraction of the gain made so far -- it never fires while the trade keeps making new highs, only on a real reversal, and the protected level only ever rises with a new peak. Built 2 Dec 2026 after the 30 Nov cumulative loss-pattern report flagged AI_DISCRETION_EXIT as Autonomous AI's single largest, statistically reliable loss driver (65% of closed trades, 30.4% win rate, mean -2.23%, 90% CI excludes zero), then the very next trading day produced two concrete instances: a Nifty BUY_PE (MFE 9.97% &#8594; -5.61%) and a Bank Nifty BUY_PE (MFE 6.63% &#8594; -0.31%), neither close to the 12% floor. Deliberately NOT yet validated: run <code>python -m scripts.giveback_ratio_backtest --origin-like AUTONOMOUS_AI --floors 1,2,3,4,5,6,8,10,12 --giveback-ratios 0.3,0.4,0.5,0.6,0.7</code> and read the bootstrap CI before enabling this live -- the 15 Nov analysis found an analogous low-floor cap turned net negative for Agentic AI at 5% because several real winners dip below that before recovering, and that same risk hasn't been checked for Autonomous AI specifically.</div>
+        </div>
+        <div><label class="form-label">Floor %</label><input class="form-control" type="number" step="0.1" min="0.1" max="12" name="autonomous_midrange_giveback_floor_percent" value="{{ settings.autonomous_midrange_giveback_floor_percent }}"><div class="form-text">MFE must clear this before the trail arms. Default 2.0 -- below GIVEBACK_STOP's own 12% floor on purpose, so this mechanism covers what that one can't reach.</div></div>
+        <div><label class="form-label">Protect Fraction</label><input class="form-control" type="number" step="0.01" min="0" max="1" name="autonomous_midrange_giveback_ratio" value="{{ settings.autonomous_midrange_giveback_ratio }}"><div class="form-text">Fraction of the peak-to-entry gain protected once armed. Default 0.60 -- looser than GIVEBACK_STOP's validated 0.30 on purpose, since a smaller move has less room before an ordinary pullback would trigger it.</div></div>
+      </div>
       <button class="btn btn-primary mt-4" type="submit">Save Settings</button>
     </form>
   </div>
@@ -71,6 +81,9 @@
       {% if settings.agentic_midrange_giveback_enabled %}<input type="hidden" name="agentic_midrange_giveback_enabled" value="on">{% endif %}
       <input type="hidden" name="agentic_midrange_giveback_floor_percent" value="{{ settings.agentic_midrange_giveback_floor_percent }}">
       <input type="hidden" name="agentic_midrange_giveback_ratio" value="{{ settings.agentic_midrange_giveback_ratio }}">
+      {% if settings.autonomous_midrange_giveback_enabled %}<input type="hidden" name="autonomous_midrange_giveback_enabled" value="on">{% endif %}
+      <input type="hidden" name="autonomous_midrange_giveback_floor_percent" value="{{ settings.autonomous_midrange_giveback_floor_percent }}">
+      <input type="hidden" name="autonomous_midrange_giveback_ratio" value="{{ settings.autonomous_midrange_giveback_ratio }}">
       <input type="hidden" name="active_tab" value="notifications">
       <h5>Telegram Notifications</h5>
       <div class="form-grid">

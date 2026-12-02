@@ -181,6 +181,60 @@ def test_apply_settings_can_enable_agentic_midrange_giveback_with_custom_floor_a
     assert settings.agentic_midrange_giveback_ratio == 0.4
 
 
+def test_update_settings_page_rejects_autonomous_midrange_floor_out_of_range(settings_db_session: Session) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        update_settings_page(
+            db=settings_db_session, square_off_time="15:15", trading_start_time="09:45",
+            autonomous_midrange_giveback_floor_percent=15.0,
+        )
+    assert exc_info.value.status_code == 400
+
+
+def test_update_settings_page_rejects_autonomous_midrange_ratio_out_of_range(settings_db_session: Session) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        update_settings_page(
+            db=settings_db_session, square_off_time="15:15", trading_start_time="09:45",
+            autonomous_midrange_giveback_ratio=1.5,
+        )
+    assert exc_info.value.status_code == 400
+
+
+def test_update_settings_page_accepts_and_persists_autonomous_midrange_fields(settings_db_session: Session) -> None:
+    response = update_settings_page(
+        db=settings_db_session, square_off_time="15:15", trading_start_time="09:45",
+        autonomous_midrange_giveback_enabled="on",
+        autonomous_midrange_giveback_floor_percent=3.5,
+        autonomous_midrange_giveback_ratio=0.45,
+    )
+    assert response.status_code == 303
+    settings_db_session.commit()
+    row = settings_db_session.get(PlatformSettings, 1)
+    assert row.autonomous_midrange_giveback_enabled is True
+    assert row.autonomous_midrange_giveback_floor_percent == 3.5
+    assert row.autonomous_midrange_giveback_ratio == 0.45
+
+
+def test_apply_settings_defaults_autonomous_midrange_giveback_to_off_with_default_floor_and_ratio() -> None:
+    settings = PlatformSettings(id=1)
+    apply_settings(settings, "14:30", "10:00", "token", "chat")
+    assert settings.autonomous_midrange_giveback_enabled is False
+    assert settings.autonomous_midrange_giveback_floor_percent == 2.0
+    assert settings.autonomous_midrange_giveback_ratio == 0.60
+
+
+def test_apply_settings_can_enable_autonomous_midrange_giveback_with_custom_floor_and_ratio() -> None:
+    settings = PlatformSettings(id=1)
+    apply_settings(
+        settings, "14:30", "10:00", "token", "chat",
+        autonomous_midrange_giveback_enabled=True,
+        autonomous_midrange_giveback_floor_percent=5.0,
+        autonomous_midrange_giveback_ratio=0.4,
+    )
+    assert settings.autonomous_midrange_giveback_enabled is True
+    assert settings.autonomous_midrange_giveback_floor_percent == 5.0
+    assert settings.autonomous_midrange_giveback_ratio == 0.4
+
+
 # ---------------------------------------------------------------------------
 # app.ai.originator: _still_observing / _past_trading_end now take explicit
 # (hour, minute) tuples instead of reading hardcoded module constants.

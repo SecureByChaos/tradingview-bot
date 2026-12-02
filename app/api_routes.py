@@ -48,6 +48,9 @@ class SettingsPayload(BaseModel):
     agentic_midrange_giveback_enabled: bool = False
     agentic_midrange_giveback_floor_percent: float = 2.0
     agentic_midrange_giveback_ratio: float = 0.60
+    autonomous_midrange_giveback_enabled: bool = False
+    autonomous_midrange_giveback_floor_percent: float = 2.0
+    autonomous_midrange_giveback_ratio: float = 0.60
 
 
 def manager() -> TradeManager:
@@ -398,6 +401,9 @@ def get_settings_api(
             "agentic_midrange_giveback_enabled",
             "agentic_midrange_giveback_floor_percent",
             "agentic_midrange_giveback_ratio",
+            "autonomous_midrange_giveback_enabled",
+            "autonomous_midrange_giveback_floor_percent",
+            "autonomous_midrange_giveback_ratio",
         ]
     }
 

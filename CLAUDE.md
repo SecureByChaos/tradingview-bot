@@ -295,6 +295,88 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Autonomous AI gets a mid-range giveback cap, mirroring Agentic AI's -- admin opt-in, not yet backtested (2 Dec 2026)
+
+**Requested**: a daily automated Agentic AI readiness check (this project's own standing monitoring, run from
+a cloud session with only HTTP access to the live dashboard -- no DB/SSH) surfaced that the weekly 30 Nov
+loss-pattern report's own real finding -- `AI_DISCRETION_EXIT` is Autonomous AI's single largest,
+statistically reliable loss driver (65% of closed trades, 30.4% win rate, mean -2.23%, 90% CI
+`[-8.91%, -4.49%]`, clears the trust minimum) -- showed up concretely the very next trading day: 2 Dec's
+three Autonomous AI trades were all losses, all via `AI_DISCRETION_EXIT`. Asked directly ("Did we lose MFE
+after gain?") and checked the CSV export's own `MFE %` column per trade: 2 of the 3 had a real favorable
+move first -- a Nifty BUY_PE peaked at **+9.97% MFE** before closing **-5.61%**, a Bank Nifty BUY_PE peaked
+at **+6.63% MFE** before closing **-0.31%** -- neither close to `GIVEBACK_STOP`'s existing 12% floor, so
+neither was ever protected. Asked "Should we add a giveback-stop for Autonomous AI's discretion exits" --
+answered with a direct recommendation (extend the existing Agentic AI mid-range mechanism rather than touch
+discretion exits directly, same admin-opt-in/not-yet-backtested shape, paper-only downside) and built it on
+"Yes, build it."
+
+**Deliberately the SAME mechanism as `PlatformSettings.agentic_midrange_giveback_*` (18 Nov 2026), not a new
+one invented for this case.** That one already exists specifically to fill the gap between `GIVEBACK_STOP`'s
+validated 12% floor and no protection at all, for a population (Agentic AI) that showed the identical shape
+first. Rather than writing a bespoke Autonomous-AI-specific fix, this generalizes the same proportional,
+ratchets-up-with-each-new-peak trail (never fires while a trade keeps making new highs, only on a real
+reversal past a floor that only ever rises) to a second origin, with its own fully independent admin toggle
+and floor/ratio -- so either mechanism can be tuned, enabled, or disabled without affecting the other.
+
+**Implementation** (`app/multi_strategy.py`'s shared `monitor_open_trades`, same 30-second `trade-monitor`
+cadence both existing giveback mechanisms already run on): new `PlatformSettings.autonomous_midrange_
+giveback_enabled`/`_floor_percent`/`_ratio` (`app/db_models.py`, additive `_ensure_columns()` migration in
+`app/database.py`), defaulting to off/2.0/0.60 -- identical defaults to the Agentic AI version, since
+neither has been backtested and there's no reason yet to believe they should differ. Checked in the same
+block as the existing `giveback_stop_level`/`agentic_midrange_level` computation, scoped to
+`trade.origin == "AUTONOMOUS_AI"` only, supplying its own new `ExitReason.AUTONOMOUS_MIDRANGE_GIVEBACK_STOP`
+so all three mechanisms (`GIVEBACK_STOP`, Agentic's mid-range cap, this one) coexist on the same trade
+without any one shadowing another's reporting -- whichever computed level is tightest wins. Deliberately a
+SEPARATE mechanism from `AUTONOMOUS_NEVER_CONFIRMED_STOP` (17 Nov 2026) -- that one fires on a trade whose
+MFE never cleared 1% at all; this fires on a trade that cleared a real floor and then reversed. A trade can
+be caught by at most one, never both, depending on whether it ever showed a genuine favorable move.
+
+New "Autonomous AI Mid-Range Giveback Cap" section on Settings > General (`settings.html`, flagged "Not yet
+backtested" in its own badge, same shape as every other admin-opt-in-without-a-backtest precedent in this
+project), with the real 2 Dec trigger numbers and the exact backtest command in its own tooltip. Notifications
+tab's form (which also POSTs to `/settings`) got the same hidden-passthrough treatment the Agentic toggle
+already established. `/api/settings` GET/POST extended for parity. `autonomous_ai.html`'s trade table gets
+its own "Mid-range giveback cap (backstop)" badge, matching the one-badge-per-mechanism convention, and the
+page's own banner gained one paragraph describing the new mechanism and its real trigger trades.
+
+`scripts/giveback_ratio_backtest.py` needed zero code changes -- its existing `--origin-like`/`--floors`/
+`--giveback-ratios` flags already support exactly the sweep needed:
+
+```bash
+python -m scripts.giveback_ratio_backtest --origin-like AUTONOMOUS_AI --floors 1,2,3,4,5,6,8,10,12 --giveback-ratios 0.3,0.4,0.5,0.6,0.7
+```
+
+18 new tests: `tests/test_autonomous_midrange_giveback.py` (16, new file -- toggle-off reproduces the real
+2 Dec unprotected shape, arming at the default floor and catching a reversal, never arming below the floor,
+still exiting at TARGET, the ratchet never firing while new highs keep forming, the protected level
+ratcheting up with a new peak, admin-configured custom floor/ratio actually changing behaviour, five other
+origins parametrized as unaffected -- including a direct check that this doesn't collide with AI
+Origination's own separate 8% trail activation, `GIVEBACK_STOP`'s own tighter level winning when both
+toggles are on and MFE clears 12%, this mechanism alone catching the sub-12% gap with both toggles on, and
+direct reproductions of both real 2 Dec trigger trades -- the Nifty one at MFE 9.97%/closed -5.61% and the
+Bank Nifty one at MFE 6.63%/closed -0.31%, confirming both close well above their real unprotected outcomes)
+and 6 in `tests/test_trading_window.py` (route-level 400s for an out-of-range floor/ratio, a persists-
+correctly case, and `apply_settings`'s own default-off-with-default-floor/ratio plus enabling with custom
+values). Full suite: 1450 passed (was 1432), 1 pre-existing unrelated wall-clock-dependent flake in
+`tests/test_validated_signal.py` (documented repeatedly elsewhere in this file -- fails after Validated
+Signal's own 11:15/15:10 IST hard session-exit cutoff). `python -c "import app.main"` imports cleanly.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. **Not backtest-
+validated -- stated explicitly in the Settings UI itself, not just here.** This is a manual risk decision
+available to make knowingly, not a finding this project has confirmed. Run the backtest command above once
+enough real Autonomous AI history exists and read the bootstrap CI before enabling this live -- "not yet
+enough evidence" on the first run is the expected, correct outcome at Autonomous AI's current trade count
+from this specific cell's own perspective (the mechanism it generalizes was itself never run through this
+exact sweep for Agentic AI either before shipping), not a failure of the tooling. If a real floor/ratio cell
+clears the bar, set it directly on Settings > General -- no second deploy needed either way.
+
+**Not verified live** -- this sandbox cannot run a real 30-second monitor tick against a live open
+Autonomous AI position. After deploying, confirm Settings > General renders the new section with the correct
+defaults (unchecked, 2.0, 0.60), confirm saving/toggling it round-trips correctly through a real HTTP POST,
+and watch for `exit_reason='AUTONOMOUS_MIDRANGE_GIVEBACK_STOP'` rows if it's ever enabled -- confirm each one
+really did close above where the trade's own real stop would otherwise have taken it.
+
 ### Cumulative loss-pattern report, CSV-based -- scoped to Autonomous AI + Agentic AI, run weekly (30 Nov 2026)
 
 **Requested**: "when we loss the trades, i want you to analyze the reason behind it and the pattern not for

@@ -943,6 +943,9 @@ def update_settings_page(
     agentic_midrange_giveback_enabled: Annotated[str | None, Form()] = None,
     agentic_midrange_giveback_floor_percent: Annotated[float, Form()] = 2.0,
     agentic_midrange_giveback_ratio: Annotated[float, Form()] = 0.60,
+    autonomous_midrange_giveback_enabled: Annotated[str | None, Form()] = None,
+    autonomous_midrange_giveback_floor_percent: Annotated[float, Form()] = 2.0,
+    autonomous_midrange_giveback_ratio: Annotated[float, Form()] = 0.60,
     active_tab: Annotated[str, Form()] = "general",
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> RedirectResponse:
@@ -971,6 +974,12 @@ def update_settings_page(
         raise HTTPException(status_code=400, detail="Invalid Agentic AI midrange giveback floor: must be 0.1-12.0")
     if not 0.0 <= agentic_midrange_giveback_ratio <= 1.0:
         raise HTTPException(status_code=400, detail="Invalid Agentic AI midrange giveback ratio: must be 0.0-1.0")
+    # Same bounds, same reasoning, now for Autonomous AI's own mid-range cap
+    # (2 Dec 2026).
+    if not 0.1 <= autonomous_midrange_giveback_floor_percent <= 12.0:
+        raise HTTPException(status_code=400, detail="Invalid Autonomous AI midrange giveback floor: must be 0.1-12.0")
+    if not 0.0 <= autonomous_midrange_giveback_ratio <= 1.0:
+        raise HTTPException(status_code=400, detail="Invalid Autonomous AI midrange giveback ratio: must be 0.0-1.0")
     settings = get_or_create_settings(db)
     apply_settings(
         settings,
@@ -983,6 +992,9 @@ def update_settings_page(
         agentic_midrange_giveback_enabled == "on",
         agentic_midrange_giveback_floor_percent,
         agentic_midrange_giveback_ratio,
+        autonomous_midrange_giveback_enabled == "on",
+        autonomous_midrange_giveback_floor_percent,
+        autonomous_midrange_giveback_ratio,
     )
     db.commit()
     log_event(db, "BOT", "Settings updated from dashboard")
@@ -1229,6 +1241,9 @@ def apply_settings(
     agentic_midrange_giveback_enabled: bool = False,
     agentic_midrange_giveback_floor_percent: float = 2.0,
     agentic_midrange_giveback_ratio: float = 0.60,
+    autonomous_midrange_giveback_enabled: bool = False,
+    autonomous_midrange_giveback_floor_percent: float = 2.0,
+    autonomous_midrange_giveback_ratio: float = 0.60,
 ) -> None:
     settings.square_off_time = square_off_time
     settings.trading_start_time = trading_start_time
@@ -1239,6 +1254,9 @@ def apply_settings(
     settings.agentic_midrange_giveback_enabled = agentic_midrange_giveback_enabled
     settings.agentic_midrange_giveback_floor_percent = agentic_midrange_giveback_floor_percent
     settings.agentic_midrange_giveback_ratio = agentic_midrange_giveback_ratio
+    settings.autonomous_midrange_giveback_enabled = autonomous_midrange_giveback_enabled
+    settings.autonomous_midrange_giveback_floor_percent = autonomous_midrange_giveback_floor_percent
+    settings.autonomous_midrange_giveback_ratio = autonomous_midrange_giveback_ratio
 
 
 
