@@ -129,6 +129,12 @@ _GIVEBACK_STOP_ORIGINS = frozenset({"QUICK_SCALP", "AUTONOMOUS_AI", "AGENTIC_AI"
 # second deploy. Checked alongside GIVEBACK_STOP in the same block below --
 # whichever computed level is tighter (closer to the running peak) wins and
 # supplies its own, separately-measurable ExitReason.
+#
+# AUTONOMOUS_AI only, 2 Dec 2026 -- the identical mechanism and reasoning,
+# independently admin-configured (PlatformSettings.autonomous_midrange_
+# giveback_*), after the 30 Nov loss-pattern report found AI_DISCRETION_EXIT
+# to be this origin's own single largest, statistically reliable loss driver
+# and the very next trading day produced two concrete giveback instances.
 
 # AGENTIC_AI only, 29 Oct 2026 -- a real trade's own MFE never once cleared
 # positive territory across its whole 34-minute hold before running to its
@@ -770,17 +776,38 @@ class MultiStrategyTradeManager:
                                     trade.highest_price - trade.entry_price
                                 )
 
+                        # AUTONOMOUS_AI only -- see PlatformSettings.
+                        # autonomous_midrange_giveback_enabled's own comment
+                        # and models.ExitReason.AUTONOMOUS_MIDRANGE_GIVEBACK_
+                        # STOP for the full rationale (the same mid-range gap
+                        # as the AGENTIC_AI mechanism above, found by the same
+                        # loss-pattern report applied to this origin). Same
+                        # ratchet shape, same coexistence-with-GIVEBACK_STOP
+                        # design.
+                        autonomous_midrange_level: float | None = None
+                        if (
+                            platform_settings.autonomous_midrange_giveback_enabled
+                            and trade.origin == "AUTONOMOUS_AI"
+                            and trade.entry_price > 0
+                        ):
+                            mfe_percent = (trade.highest_price - trade.entry_price) / trade.entry_price * 100.0
+                            if mfe_percent >= platform_settings.autonomous_midrange_giveback_floor_percent:
+                                autonomous_midrange_level = trade.highest_price - platform_settings.autonomous_midrange_giveback_ratio * (
+                                    trade.highest_price - trade.entry_price
+                                )
+
                         # Whichever candidate level is tightest (closest to
                         # the running peak, i.e. the largest value for a long
                         # trade) wins and supplies its own exit reason -- this
-                        # is what lets both mechanisms coexist on the same
-                        # AGENTIC_AI population without either silently
-                        # shadowing the other in reporting.
+                        # is what lets all these mechanisms coexist on the
+                        # same trade without any one silently shadowing
+                        # another in reporting.
                         operative_stop = trade.stoploss
                         operative_reason: ExitReason | None = None
                         for level, label in (
                             (giveback_stop_level, ExitReason.GIVEBACK_STOP),
                             (agentic_midrange_level, ExitReason.AGENTIC_MIDRANGE_GIVEBACK_STOP),
+                            (autonomous_midrange_level, ExitReason.AUTONOMOUS_MIDRANGE_GIVEBACK_STOP),
                         ):
                             if level is not None and level > operative_stop:
                                 operative_stop = level

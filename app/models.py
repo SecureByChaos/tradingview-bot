@@ -191,6 +191,25 @@ class ExitReason(str, Enum):
     # toggle and scoring, and monitor_open_trades for where this is checked
     # alongside GIVEBACK_STOP itself (whichever level is tighter wins).
     AGENTIC_MIDRANGE_GIVEBACK_STOP = "AGENTIC_MIDRANGE_GIVEBACK_STOP"
+    # AUTONOMOUS_AI only (app/multi_strategy.py), 2 Dec 2026 -- the same gap
+    # as AGENTIC_MIDRANGE_GIVEBACK_STOP above, found by the same giveback-
+    # vs-never-confirmed check (scripts/loss_pattern_report.py) applied to
+    # Autonomous AI's own real history. Two real 2 Dec trades: a Nifty
+    # BUY_PE (MFE 9.97%, closed -5.61%) and a Bank Nifty BUY_PE (MFE 6.63%,
+    # closed -0.31%), both AI_DISCRETION_EXIT, neither close to
+    # GIVEBACK_STOP's 12% floor. Same reasoning against a flat low-floor cap
+    # applies here too -- AUTONOMOUS_NEVER_CONFIRMED_STOP already covers the
+    # "never moved at all" case; this is specifically a real move given
+    # back, so it reuses GIVEBACK_STOP's own proportional, ratchets-up-with-
+    # each-new-peak shape rather than a flat early exit. See
+    # PlatformSettings.autonomous_midrange_giveback_enabled for the admin
+    # toggle and scoring, and monitor_open_trades for where this is checked
+    # alongside GIVEBACK_STOP itself (whichever level is tighter wins).
+    # Not yet backtested -- a reasoned starting point (floor/ratio default
+    # to the same 2.0%/0.60 as the Agentic AI version), same status that one
+    # carried before shipping. Run scripts/giveback_ratio_backtest.py
+    # --origin-like AUTONOMOUS_AI before enabling this live.
+    AUTONOMOUS_MIDRANGE_GIVEBACK_STOP = "AUTONOMOUS_MIDRANGE_GIVEBACK_STOP"
 
 
 class WebhookPayload(BaseModel):

@@ -134,6 +134,38 @@ class PlatformSettings(Base):
     agentic_midrange_giveback_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     agentic_midrange_giveback_floor_percent: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
     agentic_midrange_giveback_ratio: Mapped[float] = mapped_column(Float, default=0.60, nullable=False)
+    # 2 Dec 2026: the same mid-range (floor%-12% MFE) giveback gap as Agentic
+    # AI's own mechanism directly above, now for AUTONOMOUS_AI. Found via the
+    # 30 Nov cumulative loss-pattern report (scripts/loss_pattern_report.py),
+    # which flagged AI_DISCRETION_EXIT as Autonomous AI's single largest,
+    # statistically reliable loss driver (65% of closed trades, 30.4% win
+    # rate, mean -2.23%, 90% CI [-8.91%, -4.49%] -- excludes zero). The very
+    # next trading day (2 Dec) produced two concrete instances: a Nifty
+    # BUY_PE that peaked at +9.97% MFE and closed -5.61%, and a Bank Nifty
+    # BUY_PE that peaked at +6.63% MFE and closed -0.31%, both via
+    # AI_DISCRETION_EXIT, neither close to GIVEBACK_STOP's existing 12%
+    # floor. See models.ExitReason.AUTONOMOUS_MIDRANGE_GIVEBACK_STOP for the
+    # full rationale -- same proportional, ratchets-up-with-each-new-peak
+    # shape as GIVEBACK_STOP, not a flat early exit, so a trade that keeps
+    # making new highs is never touched by this.
+    #
+    # Deliberately a SEPARATE mechanism from AUTONOMOUS_NEVER_CONFIRMED_STOP
+    # (which already exists for AUTONOMOUS_AI, 17 Nov 2026) -- that one fires
+    # on a trade whose MFE never cleared 1% at all; this fires on a trade
+    # that cleared a real floor and then reversed. The two are not
+    # redundant: a trade can be caught by at most one, depending on whether
+    # it ever showed a real favourable move.
+    #
+    # floor_percent/ratio default to 2.0/0.60, matching Agentic AI's own
+    # defaults exactly -- a reasoned starting point, NOT backtested. Off by
+    # default -- deploying these columns changes nothing. Validate with
+    # scripts/giveback_ratio_backtest.py --origin-like AUTONOMOUS_AI --floors
+    # 1,2,3,4,5,6,8,10,12 --giveback-ratios 0.3,0.4,0.5,0.6,0.7 (same script,
+    # same flags, no script change needed) before enabling on Settings >
+    # General.
+    autonomous_midrange_giveback_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    autonomous_midrange_giveback_floor_percent: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
+    autonomous_midrange_giveback_ratio: Mapped[float] = mapped_column(Float, default=0.60, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
