@@ -39,9 +39,7 @@ from app.platform import (
     signal_strategy_names,
     strategy_metrics,
     strategy_trades_query_for_filter,
-    get_validated_signal_trades,
     get_autonomous_ai_trades,
-    get_quick_scalp_trades,
     get_agentic_ai_trades,
 )
 from app.ai import agentic as agentic_ai
@@ -104,16 +102,12 @@ def logout(request: Request) -> RedirectResponse:
 
 
 @router.get("/smartapi-health", response_class=HTMLResponse)
-def smartapi_health_page(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-    health_manager: Annotated[object, Depends(get_health_manager)],
-    _: Annotated[None, Depends(require_admin_page)] = None,
-) -> HTMLResponse:
-    return templates.TemplateResponse(
-        "smartapi_health.html",
-        {"request": request, "health": health_manager.latest(db)},
-    )
+def smartapi_health_page() -> RedirectResponse:
+    # SmartAPI Health folded into Settings as a tab (5 Dec 2026, "Bot Control,
+    # SmartAPI Health and Settings combined in a single menu") -- same
+    # relocate-not-delete pattern /ai-settings, /performance and /strategies
+    # already use.
+    return RedirectResponse("/settings?tab=health", status_code=307)
 
 
 # get_index_live_figures() used to make a real SmartAPI call per enabled
@@ -183,7 +177,7 @@ def run_health_check(
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> RedirectResponse:
     health_manager.run(notify=False)
-    return RedirectResponse("/smartapi-health", status_code=303)
+    return RedirectResponse("/settings?tab=health", status_code=303)
 
 
 @router.get("/history", response_class=HTMLResponse)
@@ -235,35 +229,6 @@ def history(
     )
 
 
-@router.get("/validated-signal", response_class=HTMLResponse)
-def validated_signal_page(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-    _: Annotated[None, Depends(require_admin_page)] = None,
-) -> HTMLResponse:
-    """Dedicated tracking page for app.validated_signal -- a separate,
-    deterministic, paper-only strategy built from this project's single
-    most evidence-backed entry signal (see that module's own docstring).
-    All-time, no filters: the whole population is small and new by
-    construction, so a date/origin filter would just be UI for a table with
-    nothing to filter yet."""
-    trades = get_validated_signal_trades(db)
-    open_trades = [trade for trade in trades if trade.status == TradeStatus.OPEN]
-    closed_trades = [trade for trade in trades if trade.status == TradeStatus.CLOSED]
-    performance = compute_performance_kpis(closed_trades)
-    return templates.TemplateResponse(
-        "validated_signal.html",
-        {
-            "request": request,
-            "trades": trades,
-            "open_trades": open_trades,
-            "closed_count": len(closed_trades),
-            "net_pnl_amount": performance["kpis"]["net_pnl_amount"],
-            **performance,
-        },
-    )
-
-
 @router.get("/autonomous-ai", response_class=HTMLResponse)
 def autonomous_ai_page(
     request: Request,
@@ -282,34 +247,6 @@ def autonomous_ai_page(
     performance = compute_performance_kpis(closed_trades)
     return templates.TemplateResponse(
         "autonomous_ai.html",
-        {
-            "request": request,
-            "trades": trades,
-            "open_trades": open_trades,
-            "closed_count": len(closed_trades),
-            "net_pnl_amount": performance["kpis"]["net_pnl_amount"],
-            **performance,
-        },
-    )
-
-
-@router.get("/quick-scalp", response_class=HTMLResponse)
-def quick_scalp_page(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-    _: Annotated[None, Depends(require_admin_page)] = None,
-) -> HTMLResponse:
-    """Dedicated tracking page for app.quick_scalp -- a deterministic,
-    no-AI, paper-only scalping strategy (see that module's own docstring
-    for the full design). All-time, no filters, same reasoning as
-    /validated-signal and /autonomous-ai: the population is small and new
-    by construction."""
-    trades = get_quick_scalp_trades(db)
-    open_trades = [trade for trade in trades if trade.status == TradeStatus.OPEN]
-    closed_trades = [trade for trade in trades if trade.status == TradeStatus.CLOSED]
-    performance = compute_performance_kpis(closed_trades)
-    return templates.TemplateResponse(
-        "quick_scalp.html",
         {
             "request": request,
             "trades": trades,
@@ -704,13 +641,12 @@ def performance_page() -> RedirectResponse:
 
 
 @router.get("/control", response_class=HTMLResponse)
-def control_page(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-    _: Annotated[None, Depends(require_admin_page)] = None,
-) -> HTMLResponse:
-    summary = get_dashboard_summary(db, router.trade_manager.get_active_trade())  # type: ignore[attr-defined]
-    return templates.TemplateResponse("control.html", {"request": request, "summary": summary})
+def control_page() -> RedirectResponse:
+    # Bot Control folded into Settings as a tab (5 Dec 2026, "Bot Control,
+    # SmartAPI Health and Settings combined in a single menu") -- same
+    # relocate-not-delete pattern /ai-settings, /performance and /strategies
+    # already use.
+    return RedirectResponse("/settings?tab=control", status_code=307)
 
 
 @router.get("/strategies", response_class=HTMLResponse)
@@ -889,7 +825,12 @@ def _settings_context(db: Session, smartapi: object, tab: str) -> dict[str, obje
     AI-connection-test POSTs that re-render the page with a result banner) --
     factored out so the AI tab's settings/live-trading data doesn't need
     gathering three separate times now that AI Settings is a Settings tab
-    rather than its own page."""
+    rather than its own page. Also carries Bot Control's and SmartAPI
+    Health's own data (5 Dec 2026, "Bot Control, SmartAPI Health and Settings
+    combined in a single menu") -- Bootstrap tabs render every pane's markup
+    unconditionally and toggle visibility with CSS, so `summary`/`health` must
+    be present on every /settings render regardless of which tab is active,
+    same as `strategies`/`indexes`/`ai_settings` already are."""
     strategies = list(db.scalars(select(StrategyConfig).order_by(StrategyConfig.name)))
     metrics = strategy_metrics(db)
     return {
@@ -901,6 +842,8 @@ def _settings_context(db: Session, smartapi: object, tab: str) -> dict[str, obje
         "ai_settings": get_ai_settings(db) or create_ai_settings(db, id=1),
         "live_trading": get_live_trading_status(db, smartapi),
         "ai_test_result": None,
+        "summary": get_dashboard_summary(db, router.trade_manager.get_active_trade()),  # type: ignore[attr-defined]
+        "health": get_health_manager().latest(db),  # type: ignore[attr-defined]
     }
 
 
@@ -912,7 +855,7 @@ def settings_page(
     tab: str = "general",
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> HTMLResponse:
-    if tab not in {"general", "notifications", "strategies", "instruments", "ai"}:
+    if tab not in {"general", "notifications", "strategies", "instruments", "ai", "control", "health"}:
         tab = "general"
     return templates.TemplateResponse("settings.html", {"request": request, **_settings_context(db, smartapi, tab)})
 

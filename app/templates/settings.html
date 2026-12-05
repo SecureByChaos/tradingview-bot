@@ -19,6 +19,12 @@
   <li class="nav-item" role="presentation">
     <button class="nav-link {% if tab == 'ai' %}active{% endif %}" id="ai-tab" data-bs-toggle="tab" data-bs-target="#ai-pane" type="button" role="tab">AI</button>
   </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link {% if tab == 'control' %}active{% endif %}" id="control-tab" data-bs-toggle="tab" data-bs-target="#control-pane" type="button" role="tab">Bot Control</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link {% if tab == 'health' %}active{% endif %}" id="health-tab" data-bs-toggle="tab" data-bs-target="#health-pane" type="button" role="tab">SmartAPI Health</button>
+  </li>
 </ul>
 
 <div class="tab-content">
@@ -304,5 +310,78 @@
       <button class="btn btn-outline-light mt-3" type="submit">Test Secondary Connection</button>
     </form>
   </div>
+
+  <div class="tab-pane fade {% if tab == 'control' %}show active{% endif %}" id="control-pane" role="tabpanel">
+    {% if summary.risk_locked %}
+    <div class="alert alert-danger">Risk lock active. Use Reset Daily Lock to manually re-enable controls.</div>
+    {% endif %}
+    <div class="metric mb-3">
+      <div>Status: <strong>{{ summary.bot_status }}</strong></div>
+      <div>Trading Allowed: <strong>{{ "YES" if summary.trading_allowed else "NO" }}</strong></div>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-success" onclick="postAction('/api/start')">START BOT</button>
+      <button class="btn btn-warning" onclick="postAction('/api/stop')">STOP BOT</button>
+      <button class="btn btn-info" onclick="postAction('/api/restart')">RESTART BOT</button>
+      <button class="btn btn-danger" onclick="confirmKill()">KILL SWITCH</button>
+      <button class="btn btn-outline-warning" onclick="postAction('/api/reset-daily-lock')">RESET DAILY LOCK</button>
+    </div>
+  </div>
+
+  <div class="tab-pane fade {% if tab == 'health' %}show active{% endif %}" id="health-pane" role="tabpanel">
+    <div class="section-header">
+      <h5 class="mb-0">Pre-Market Health
+        {% if health %}<span class="badge {% if health.overall_status == 'READY' %}text-bg-success{% elif health.overall_status == 'WARNING' %}text-bg-warning{% else %}text-bg-danger{% endif %}">{{ health.overall_status }}</span>{% endif %}
+      </h5>
+      <form method="post" action="/health-check"><button class="btn btn-sm btn-outline-info" type="submit">Run Health Check</button></form>
+    </div>
+    {% if health %}
+    <div class="metric-grid">
+      <div class="metric"><div class="label">Overall Status</div><div class="value {% if health.overall_status == 'READY' %}profit{% elif health.overall_status == 'WARNING' %}warn{% else %}loss{% endif %}">{{ health.overall_status }}</div></div>
+      <div class="metric"><div class="label">Health Score</div><div class="value">{{ health.health_score }}%</div></div>
+      <div class="metric"><div class="label">Last Checked</div><div>{{ health.run_time }}</div></div>
+      <div class="metric"><div class="label">Recovery Count Today</div><div class="value">{{ health.recovery_count }}</div></div>
+    </div>
+    <div class="section-header"><h5>Broker Health</h5></div>
+    <div class="metric-grid">
+      <div class="metric"><div class="label">Broker Status</div><div class="value">{{ health.broker_state.status or '-' }}</div></div>
+      <div class="metric"><div class="label">Authentication Status</div><div class="value">{{ health.broker_state.authentication_status or '-' }}</div></div>
+      <div class="metric"><div class="label">Last Login</div><div>{{ health.broker_state.last_login|ist if health.broker_state.last_login else '-' }}</div></div>
+      <div class="metric"><div class="label">Last Refresh</div><div>{{ health.broker_state.last_refresh|ist if health.broker_state.last_refresh else '-' }}</div></div>
+      <div class="metric"><div class="label">Recovery Count</div><div class="value">{{ health.broker_state.recovery_count if health.broker_state.recovery_count is not none else 0 }}</div></div>
+      <div class="metric"><div class="label">JWT Status</div><div class="value">{{ health.broker_state.jwt_status or '-' }}</div></div>
+      <div class="metric"><div class="label">Feed Token Status</div><div class="value">{{ health.broker_state.feed_token_status or '-' }}</div></div>
+      <div class="metric"><div class="label">LTP Status</div><div class="value">{{ health.broker_state.ltp_status or '-' }}</div></div>
+    </div>
+    <div class="table-responsive responsive-table mt-3">
+      <table class="table table-dark table-sm align-middle">
+        <thead><tr><th>Broker</th><th>Authentication</th><th>LTP</th><th>Database</th><th>Webhook</th><th>Trading</th><th>AI</th><th>Server</th></tr></thead>
+        <tbody><tr>
+          {% for name in ['broker', 'authentication', 'ltp', 'database', 'webhook', 'trading', 'ai', 'server'] %}
+          {% set item = health.components[name] %}
+          <td data-label="{{ name|title }}" class="{% if item.status == 'Healthy' or item.status == 'Disabled' %}profit{% elif item.status == 'Warning' %}warn{% else %}loss{% endif %}" title="{{ item.message }}">{{ item.status }}</td>
+          {% endfor %}
+        </tr></tbody>
+      </table>
+    </div>
+    <div class="metric"><div class="label">Last Error</div><div>{{ health.last_error or 'None' }}</div></div>
+    {% else %}
+    {{ empty_state("No health check has run today.") }}
+    {% endif %}
+  </div>
 </div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function postAction(url) {
+  const res = await fetch(url, {method: 'POST'});
+  if (!res.ok) alert(await res.text());
+  window.location.reload();
+}
+function confirmKill() {
+  if (confirm('Kill switch will close the active position immediately and stop trading. Continue?')) {
+    postAction('/api/kill-switch');
+  }
+}
+</script>
 {% endblock %}
