@@ -217,9 +217,16 @@ function renderPriceCharts(charts) {
   Object.keys(priceCharts).forEach(function (id) { priceCharts[id].destroy(); delete priceCharts[id]; });
   if (!items.length) { container.innerHTML = ''; return; }
   container.innerHTML = items.map(function (c) {
+    // No bars yet for today (market not open yet, a weekend/holiday, or this
+    // index's candle history hasn't caught up) -- show why, rather than a
+    // silently blank canvas with no chart drawn and no explanation.
+    const hasData = (c.prices || []).length > 0;
+    const body = hasData
+      ? '<div class="chart-card-wrap"><canvas id="price-chart-' + c.symbol + '" role="img" aria-label="' + c.display_name + ' intraday price with trade markers"></canvas></div>'
+      : '<div class="empty-state">No intraday price data yet today for ' + c.display_name + ' -- shows once the market is open and candles start accumulating.</div>';
     return '<div class="chart-card">' +
       '<div class="chart-card-header"><strong>' + c.display_name + '</strong></div>' +
-      '<div class="chart-card-wrap"><canvas id="price-chart-' + c.symbol + '" role="img" aria-label="' + c.display_name + ' intraday price with trade markers"></canvas></div>' +
+      body +
       '<div class="chart-legend">' +
       '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Autonomous AI'] + ';"></span>Autonomous AI</span>' +
       '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Agentic AI'] + ';"></span>Agentic AI</span>' +
