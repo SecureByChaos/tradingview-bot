@@ -295,6 +295,54 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Quick Scalp and Validated Signal's dedicated pages removed from the portal -- both dormant for weeks/months (5 Dec 2026)
+
+**Requested**: "I want to remove clutter from the portal and make it clean." Checked real activity before touching
+anything, per this project's own standing discipline of confirming rather than guessing at what's actually
+cluttered: pulled the full Trade History export and computed each origin's own last-trade timestamp.
+`QUICK_SCALP`'s last trade was **18 Nov 2026** (the exact day its own kill switch shipped, `quick_scalp_enabled`
+defaulting off -- see that dated entry above); `VALIDATED_SIGNAL`'s last trade was **24 Sep 2026**. Both still
+sat in the main nav with their own permanent top-level link, right next to `/autonomous-ai` and `/agentic-ai`
+(both with a trade closing *that same day*, confirmed from the same export) -- the two genuinely live strategies
+and the two genuinely dormant ones were visually indistinguishable in the nav.
+
+**Asked via `AskUserQuestion` how far to go, rather than guessing**: pull the dormant pages from the nav but keep
+them reachable (the "unwire but don't delete" pattern this project has used repeatedly -- AI Reviews/
+Alternatives/Exit Calls/Context Inspector, 15 Aug 2026; the original AI Origination tab, same day), or remove the
+pages and routes outright. Chosen: **remove entirely**. Confirmed this is scoped to the portal's read-only
+tracking pages only, not the underlying strategies -- neither `app/quick_scalp.py` nor `app/validated_signal.py`,
+their scheduler jobs, or `PlatformSettings.quick_scalp_enabled` (the real trading-logic kill switch, still on
+Settings > General exactly as before) were touched. If either strategy starts trading again, its data keeps
+accumulating in `strategy_trades` under its own `origin` exactly as it already does -- this removes an idle
+nav tile, not the strategy itself.
+
+**Implementation**: `/quick-scalp` and `/validated-signal` (`app/dashboard_routes.py`) and their two templates
+(`app/templates/quick_scalp.html`, `app/templates/validated_signal.html`) deleted outright, along with both nav
+links in `app/templates/base.html`. **`get_quick_scalp_trades()`/`get_validated_signal_trades()` in
+`app/platform.py` are deliberately kept, unwired** -- confirmed via grep that each still has its own dedicated
+query test (`tests/test_quick_scalp_trades_query.py`/`tests/test_validated_signal_trades_query.py`, both
+untouched), real coverage for a reusable "read this origin's trades" helper that costs nothing to leave in place
+and would be the first thing a reinstated page or a future backtest script would reach for. `settings.html`'s own
+`quick_scalp_enabled` checkbox and its giveback-ratio-stop tooltip (which names both strategies) are untouched --
+confirmed by reading both references directly, neither is the deleted page.
+
+No test anywhere exercised these two routes directly via `TestClient` (confirmed by grep before deleting), so no
+test file needed changing. Full suite: 1450 passed, 1 pre-existing unrelated failure in
+`tests/test_daily_report_origination.py::test_generate_weekly_report_includes_origination_stats` (confirmed
+identical via `git stash -u` on this exact tree before this change -- unrelated to anything touched here).
+`python -c "import app.main"` imports cleanly.
+
+**Verified live**: started the real app via uvicorn against a scratch SQLite DB, logged in over real HTTP, and
+confirmed `/validated-signal` and `/quick-scalp` both now 404 while `/`, `/history`, `/autonomous-ai`,
+`/agentic-ai`, `/smartapi-health`, `/control`, `/settings`, `/reports`, and `/logs` all still render 200 --
+and confirmed the rendered nav bar's own `href` list no longer contains either removed path.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After deploying,
+confirm the live nav matches (no "Quick Scalp"/"Validated Signal" links) and that a direct hit on either old URL
+404s rather than erroring, and spot-check that `strategy_trades` rows for both origins are still queryable
+directly from the database if anyone ever needs their historical numbers again -- nothing in this change touches
+that data.
+
 ### Autonomous AI gets a mid-range giveback cap, mirroring Agentic AI's -- admin opt-in, not yet backtested (2 Dec 2026)
 
 **Requested**: a daily automated Agentic AI readiness check (this project's own standing monitoring, run from
