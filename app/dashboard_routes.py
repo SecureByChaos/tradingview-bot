@@ -26,6 +26,7 @@ from app.platform import (
     get_autonomous_ai_market_conditions,
     get_autonomous_ai_today_highlights,
     get_dashboard_summary,
+    get_index_intraday_charts,
     get_index_live_figures,
     get_live_trading_status,
     get_market_conditions,
@@ -124,6 +125,12 @@ def _live_dashboard_data(db: Session, smartapi: object, live_feed_store: object)
     return {
         "indices": get_index_live_figures(db, smartapi, live_feed_store),
         "trades": get_open_trades_with_ticks(db),
+        # 5 Dec 2026: today's intraday price series per enabled index, with
+        # Autonomous AI/Agentic AI entry/exit markers overlaid -- see
+        # get_index_intraday_charts' own docstring. Cheap: pure reads of
+        # already-stored Candle rows and a handful of StrategyTrade rows,
+        # same cost class as every other piece of this payload.
+        "charts": get_index_intraday_charts(db),
         # 17 Sep 2026: AI Origination is paused (see CLAUDE.md's 17 Sep
         # entry), so the dashboard now shows Autonomous AI's own equivalents
         # instead -- get_ai_origination_today_highlights/get_market_

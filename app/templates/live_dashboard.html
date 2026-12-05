@@ -6,6 +6,12 @@
 </div>
 
 <div class="section-header">
+  <h4 class="mb-0">Price action</h4>
+  <span class="text-body-secondary" style="font-size:.8rem;">Today's session &middot; Autonomous AI / Agentic AI entries &amp; exits marked</span>
+</div>
+<div class="chart-grid mb-4" id="price-charts"></div>
+
+<div class="section-header">
   <h4 class="mb-0">Market conditions</h4>
   <span class="text-body-secondary" style="font-size:.8rem;">Informational -- reflects Autonomous AI's own regime read, not a second trading gate</span>
 </div>
@@ -42,9 +48,11 @@ const initialData = {
   trades: {{ trades | tojson }},
   today_highlights: {{ today_highlights | tojson }},
   conditions: {{ conditions | tojson }},
+  charts: {{ charts | tojson }},
   market_open: {{ market_open | tojson }}
 };
 const tradeCharts = {};
+const priceCharts = {};
 
 function renderIndices(indices) {
   const container = document.getElementById('index-cards');
@@ -192,6 +200,103 @@ function renderTrades(trades) {
   });
 }
 
+// 5 Dec 2026: per-index intraday price chart with Autonomous AI/Agentic AI
+// entry ("bought") and exit ("sold") markers overlaid -- requested directly
+// ("show banknifty and nifty50 charts... show the trades bought and sale in
+// the chart itself for each strategy"). A line dataset (close price,
+// x = bar index) plus one scatter dataset per (strategy, kind) combination,
+// sharing the same linear x scale so a marker's bar_index lines up with the
+// matching point on the price line -- same index-based-x technique the
+// per-trade premium sparklines above already use, just with a real tick
+// label (HH:MM) on the x axis instead of hiding it.
+const STRATEGY_COLOR = { 'Autonomous AI': '#4da3ff', 'Agentic AI': '#ffb347' };
+
+function renderPriceCharts(charts) {
+  const container = document.getElementById('price-charts');
+  const items = charts || [];
+  Object.keys(priceCharts).forEach(function (id) { priceCharts[id].destroy(); delete priceCharts[id]; });
+  if (!items.length) { container.innerHTML = ''; return; }
+  container.innerHTML = items.map(function (c) {
+    return '<div class="chart-card">' +
+      '<div class="chart-card-header"><strong>' + c.display_name + '</strong></div>' +
+      '<div class="chart-card-wrap"><canvas id="price-chart-' + c.symbol + '" role="img" aria-label="' + c.display_name + ' intraday price with trade markers"></canvas></div>' +
+      '<div class="chart-legend">' +
+      '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Autonomous AI'] + ';"></span>Autonomous AI</span>' +
+      '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Agentic AI'] + ';"></span>Agentic AI</span>' +
+      '<span>&#9650; bought &middot; &#9660; sold</span>' +
+      '</div>' +
+      '</div>';
+  }).join('');
+  items.forEach(function (c) {
+    const labels = c.labels || [];
+    const prices = c.prices || [];
+    const canvas = document.getElementById('price-chart-' + c.symbol);
+    if (!prices.length || !canvas) { return; }
+    const datasets = [{
+      type: 'line',
+      label: c.display_name,
+      data: prices.map(function (p, i) { return { x: i, y: p }; }),
+      borderColor: '#8bb4ff',
+      backgroundColor: 'transparent',
+      borderWidth: 1.5,
+      pointRadius: 0,
+      tension: 0.15,
+      fill: false,
+      order: 2,
+    }];
+    ['Autonomous AI', 'Agentic AI'].forEach(function (strategy) {
+      ['ENTRY', 'EXIT'].forEach(function (kind) {
+        const points = (c.markers || []).filter(function (m) { return m.strategy === strategy && m.kind === kind; });
+        if (!points.length) { return; }
+        datasets.push({
+          type: 'scatter',
+          label: strategy + ' ' + (kind === 'ENTRY' ? 'bought' : 'sold'),
+          data: points.map(function (m) { return { x: m.bar_index, y: m.price, meta: m }; }),
+          showLine: false,
+          pointBackgroundColor: STRATEGY_COLOR[strategy],
+          pointBorderColor: STRATEGY_COLOR[strategy],
+          pointStyle: 'triangle',
+          pointRotation: kind === 'ENTRY' ? 0 : 180,
+          pointRadius: 6,
+          pointHoverRadius: 8,
+          order: 1,
+        });
+      });
+    });
+    priceCharts[c.symbol] = new Chart(canvas, {
+      data: { datasets: datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: function (ctx) {
+                const meta = ctx.raw && ctx.raw.meta;
+                if (!meta) { return ctx.dataset.label + ': ' + ctx.parsed.y; }
+                const dir = meta.direction === 'BUY_CE' ? 'Call' : 'Put';
+                const resultText = meta.result ? ' (' + meta.result + ')' : '';
+                return meta.strategy + ' ' + (meta.kind === 'ENTRY' ? 'bought' : 'sold') + ' ' + dir + ' at ' + meta.time_label + resultText;
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            type: 'linear',
+            min: 0,
+            max: Math.max(1, labels.length - 1),
+            ticks: { callback: function (value) { return labels[value] || ''; }, maxTicksLimit: 8 },
+            grid: { display: false },
+          },
+          y: { ticks: { font: { size: 10 } } },
+        },
+      },
+    });
+  });
+}
+
 // Today's Highlights -- originally AI Origination only (28 Aug 2026),
 // replaced with Autonomous AI's own equivalent (17 Sep 2026) once AI
 // Origination was paused. Four pieces: an index head-to-head, a decision
@@ -312,6 +417,7 @@ let marketOpen = initialData.market_open;
 
 function renderAll(data) {
   renderIndices(data.indices);
+  renderPriceCharts(data.charts);
   renderConditions(data.conditions);
   renderTrades(data.trades);
   renderTodayHighlights(data.today_highlights);

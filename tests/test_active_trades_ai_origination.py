@@ -107,3 +107,48 @@ def test_origin_label_helper_covers_signal_ai_origin_and_ai_alt():
     assert origin_label("AI_ORIGIN_CLAUDE") == "AI Origin · Claude"
     assert origin_label("AI_ORIGIN_OPENAI") == "AI Origin · Openai"
     assert origin_label("AI_ALT_CLAUDE") == "AI Alt · Claude"
+
+
+def test_origin_label_helper_covers_autonomous_and_agentic():
+    # 5 Dec 2026: both gained a dashboard presence alongside SIGNAL/AI Origin.
+    assert origin_label("AUTONOMOUS_AI") == "Autonomous AI"
+    assert origin_label("AGENTIC_AI") == "Agentic AI"
+
+
+def test_includes_open_autonomous_and_agentic_ai_trades():
+    # 5 Dec 2026: "Dashboard page should accommodate agentic ai trades" --
+    # Autonomous AI had the identical gap and was fixed alongside it.
+    db = _make_session()
+    db.add(_trade(trade_id="t-signal", origin="SIGNAL"))
+    db.add(_trade(trade_id="t-autonomous", origin="AUTONOMOUS_AI"))
+    db.add(_trade(trade_id="t-agentic", origin="AGENTIC_AI"))
+    db.commit()
+
+    trades = get_open_trades_with_ticks(db)
+
+    assert {t["trade_id"] for t in trades} == {"t-signal", "t-autonomous", "t-agentic"}
+
+
+def test_autonomous_and_agentic_trades_carry_their_own_source_label():
+    db = _make_session()
+    db.add(_trade(trade_id="t-autonomous", origin="AUTONOMOUS_AI", mode=TradingMode.PAPER))
+    db.add(_trade(trade_id="t-agentic", origin="AGENTIC_AI", mode=TradingMode.PAPER))
+    db.commit()
+
+    by_id = {t["trade_id"]: t for t in get_open_trades_with_ticks(db)}
+
+    assert by_id["t-autonomous"]["origin"] == "AUTONOMOUS_AI"
+    assert by_id["t-autonomous"]["source_label"] == "Autonomous AI"
+    assert by_id["t-agentic"]["origin"] == "AGENTIC_AI"
+    assert by_id["t-agentic"]["source_label"] == "Agentic AI"
+
+
+def test_excludes_closed_autonomous_and_agentic_ai_trades():
+    db = _make_session()
+    db.add(_trade(trade_id="t-open", origin="AUTONOMOUS_AI", status=TradeStatus.OPEN))
+    db.add(_trade(trade_id="t-closed", origin="AGENTIC_AI", status=TradeStatus.CLOSED))
+    db.commit()
+
+    trades = get_open_trades_with_ticks(db)
+
+    assert [t["trade_id"] for t in trades] == ["t-open"]
