@@ -24,7 +24,6 @@ from app.platform import (
     compute_performance_kpis,
     get_ai_origination_today_highlights,
     get_autonomous_ai_market_conditions,
-    get_autonomous_ai_today_highlights,
     get_dashboard_summary,
     get_index_intraday_charts,
     get_index_live_figures,
@@ -122,27 +121,28 @@ def smartapi_health_page() -> RedirectResponse:
 # fresh in memory by the time any request arrives, so there's nothing left to
 # cache. See CLAUDE.md, "Dashboard-driven SmartAPI rate exhaustion".
 def _live_dashboard_data(db: Session, smartapi: object, live_feed_store: object) -> dict[str, object]:
+    # 5 Dec 2026: "Market conditions" merged into "Price action" on direct
+    # instruction -- one card per index instead of two separate sections
+    # describing the same index. get_autonomous_ai_market_conditions stays
+    # its own independently-tested function (unchanged, still reads app/ai/
+    # autonomous_log.py's own 5-min-cycle snapshot); only the two already-
+    # fetched lists are zipped together here, by symbol, into each chart
+    # entry's own "conditions" key -- both already iterate the same enabled
+    # IndexConfig rows in the same order, so this is a cheap in-memory join,
+    # not a new query. "Today's highlights" was removed outright on the same
+    # instruction -- get_autonomous_ai_today_highlights is left intact in
+    # app/platform.py, unwired rather than deleted, per this project's
+    # established "unwire but don't delete" precedent (see the 15 Aug AI
+    # Reviews/Alternatives removal entry) -- only this one call site, and the
+    # per-poll DB work it did for a section nothing displays anymore, is gone.
+    charts = get_index_intraday_charts(db)
+    conditions_by_symbol = {c["symbol"]: c for c in get_autonomous_ai_market_conditions(db)}
+    for chart in charts:
+        chart["conditions"] = conditions_by_symbol.get(chart["symbol"])
     return {
         "indices": get_index_live_figures(db, smartapi, live_feed_store),
         "trades": get_open_trades_with_ticks(db),
-        # 5 Dec 2026: today's intraday price series per enabled index, with
-        # Autonomous AI/Agentic AI entry/exit markers overlaid -- see
-        # get_index_intraday_charts' own docstring. Cheap: pure reads of
-        # already-stored Candle rows and a handful of StrategyTrade rows,
-        # same cost class as every other piece of this payload.
-        "charts": get_index_intraday_charts(db),
-        # 17 Sep 2026: AI Origination is paused (see CLAUDE.md's 17 Sep
-        # entry), so the dashboard now shows Autonomous AI's own equivalents
-        # instead -- get_ai_origination_today_highlights/get_market_
-        # conditions are left intact in app/platform.py, unwired rather than
-        # deleted, per this project's established "unwire but don't delete"
-        # precedent (see the 15 Aug AI Reviews/Alternatives removal entry).
-        "today_highlights": get_autonomous_ai_today_highlights(db),
-        # Pure DB read of what Autonomous AI already computed and persisted
-        # on its own 5-min cycle (app/ai/autonomous_log.py) -- no new
-        # SmartAPI calls, no new computation. See get_autonomous_ai_market_
-        # conditions.
-        "conditions": get_autonomous_ai_market_conditions(db),
+        "charts": charts,
         # 14 Aug 2026: lets the frontend distinguish "market is genuinely
         # closed" from "the live feed is having a transient outage during
         # real trading hours" -- both render a per-index "stale" badge today,
