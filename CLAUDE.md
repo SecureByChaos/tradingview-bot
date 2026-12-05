@@ -295,6 +295,87 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Dashboard: "Market conditions" merged into the price charts; "Today's highlights" removed outright (5 Dec 2026, same day)
+
+**Requested**, same day as the entry directly below this one: "Also market conditions should be merged in
+charts. Active trades should display bith autonomus ai and agentic ai trades. And todays highlight should be
+removed." The Active Trades part was already done (the entry below, merged into `main` by this point) --
+nothing further needed there, confirmed by re-reading `get_open_trades_with_ticks()` and live-verifying both
+badges render. The other two are real UI reorganizations against the same "Price action" section that entry
+just shipped.
+
+**"Market conditions" merged into "Price action"**: the two were separate sections describing the same set of
+indexes (one card per index each) -- now one card per index, carrying both. `_live_dashboard_data()`
+(`app/dashboard_routes.py`) still calls `get_autonomous_ai_market_conditions(db)` exactly as before (that
+function, and its own dedicated test file, are completely untouched) -- only the merge point moved: both
+already-fetched lists are zipped together by `symbol` (both already iterate the same enabled `IndexConfig`
+rows in the same order, so this is a cheap in-memory join over 2-3 items, not a new query), and each `charts[]`
+entry now carries its own `"conditions"` key. The standalone `"conditions"` top-level payload key is gone.
+`renderConditions()` (`live_dashboard.html`) became `conditionsBlockHtml(c)`, returning the same regime/ADX/
+session/VWAP/chop/confidence markup as before (unchanged field logic, just no longer writing to its own
+`#condition-cards` container) -- called from inside `renderPriceCharts()`'s own card markup, right after each
+card's header and before its chart canvas. New `.chart-conditions` CSS (a bottom border separating it from the
+chart below, matching this page's existing per-section visual conventions) in place of the old `#condition-cards`
+`.metric-grid` section.
+
+**"Today's highlights" removed outright**: the index head-to-head, decision funnel, sharpest call, and
+near-misses sections and their four render functions (`renderIndexComparison`/`renderFunnel`/
+`renderSharpestCall`/`renderNearMisses`, plus `renderTodayHighlights` and the `ALIGNMENT_LABELS`/
+`ALIGNMENT_CLASS` constants they shared) are all gone from the template. `_live_dashboard_data()` no longer
+calls `get_autonomous_ai_today_highlights(db)` at all -- removing the per-10s-poll DB query a section nothing
+displays anymore was still paying for, not just the markup. `get_autonomous_ai_today_highlights` itself is left
+intact and unwired in `app/platform.py`, per this project's established "unwire but don't delete" precedent
+(the 15 Aug AI Reviews/Alternatives removal entry is the standing one; `get_market_conditions` itself was kept
+the same way on 17 Sep when Autonomous AI's own version replaced it) -- its own dedicated test file
+(`tests/test_autonomous_today_highlights.py`) is untouched, since the function itself still works correctly,
+just has no caller on this page anymore. The now-orphaned `.highlights-grid`/`.vs-card*`/`.funnel-*`/
+`.highlight-card*`/`.near-miss-*` CSS rules (confirmed via grep to be used nowhere else in `app/templates/`)
+were deleted along with the markup that used them, same cleanup convention the 28 Aug 2026 Today's-Highlights-
+v1 entry itself already established for its own predecessor's dead CSS.
+
+**A real, separate robustness bug found and fixed during live verification, not asked for but directly
+surfaced by this change.** `renderAll()`'s three section calls ran back-to-back with no isolation between
+them: `renderPriceCharts()`'s own internal Chart.js-instantiation loop throwing (confirmed live in this
+sandbox, where the Chart.js CDN is blocked -- `ReferenceError: Chart is not defined`) propagated all the way
+out of `renderAll()`, silently skipping every render call after it -- meaning `renderTrades()` never ran and
+Active Trades went blank, even though its own data had nothing wrong with it. This was always a latent risk
+of calling multiple Chart.js-touching render functions back to back with no isolation, but moving
+`renderPriceCharts()` ahead of `renderTrades()` (needed so the charts render before Active Trades on the
+page) made it concretely reachable: previously a chart failure inside `renderTrades()`'s own sparkline loop
+only ever risked skipping the sections after it (Today's Highlights), never Active Trades itself, since
+`renderTrades()` sets its own HTML before attempting to draw charts. Fixed by wrapping each of
+`renderAll()`'s three section calls in its own try/catch, logging to `console.error` and continuing -- a
+genuine CDN/Chart.js failure in production (an ad blocker, a transient CDN outage) now degrades one section
+to whatever it rendered before the failing step, rather than cascading into blanking every section after it.
+
+4 new tests (`tests/test_live_dashboard_merged_conditions.py`, new file): the payload no longer carries
+top-level `"conditions"`/`"today_highlights"` keys, each `charts[]` entry carries its own correctly-merged
+`"conditions"` sub-dict (a real seeded `AutonomousAILog` row's `trend_regime`/`adx` matching exactly), two
+indexes each get their own conditions and never the other's, and the default placeholder shape when no log
+exists yet for an index. Full suite: 1477 passed (was 1472 going into this pass). `python -c "import
+app.main"` imports cleanly.
+
+**Verified live**, not just unit-tested: seeded a scratch SQLite DB with two enabled indexes, 60 minutes of
+real `ONE_MINUTE` candles for each, one `AutonomousAILog` row per index with distinct real regime/ADX/VWAP/
+chop/confidence values, and one open `AUTONOMOUS_AI` trade (Bank Nifty) plus one open `AGENTIC_AI` trade
+(Nifty). Started the real app via uvicorn, logged in over real HTTP with a real headless browser (Playwright/
+Chromium), and confirmed on the actual rendered page: zero occurrences of "Today's highlights" text or any of
+its container ids (`#vs-cards`/`#funnel-row`/`#sharpest-call-wrap`/`#near-miss-row`), zero occurrences of a
+separate "Market conditions" header or `#condition-cards`, and both `#price-charts` cards showing their own
+real merged conditions block (Bank Nifty: "🟢 Trending · Regime: BEARISH · ADX: 26.5 · Session: MORNING
+MOMENTUM" plus VWAP/recent-move/chop lines; Nifty: its own distinct "🔴 Not tradable · Regime: BULLISH ·
+ADX: 18.2..." plus a Confidence line) directly above each chart canvas. After the try/catch hardening fix,
+confirmed `#trade-cards` renders both "Agentic AI" and "Autonomous AI" badges correctly with zero page errors,
+where before the fix the same Chart.js-CDN-blocked sandbox condition left Active Trades completely blank with
+an uncaught `Chart is not defined` error -- the exact failure mode the hardening fix targets.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After deploying,
+confirm the live dashboard shows one merged "Price action" section (no separate "Market conditions" or
+"Today's highlights" anywhere), that each chart card's conditions text updates on the existing 10s poll
+alongside its own real Autonomous AI cycle data, and -- since this sandbox could only reproduce the Chart.js-
+failure path by having the CDN genuinely blocked -- that the dashboard still renders normally end to end
+against a real, unblocked `cdnjs.cloudflare.com` in production.
+
 ### Main dashboard gets Autonomous AI/Agentic AI in Active Trades, plus per-index intraday charts with entry/exit markers (5 Dec 2026)
 
 **Requested**: "Dashboard page should accommodate agentic ai trades. Also it should show banknifty and nifty50
