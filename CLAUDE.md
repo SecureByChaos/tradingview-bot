@@ -295,6 +295,55 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Bot Control, SmartAPI Health and Settings combined into a single menu entry (5 Dec 2026, same day)
+
+**Requested**, directly after the nav decluttering above: "Also bot control, smartapi health and settings should
+be combined in a single menu." Same relocate-not-delete pattern Settings itself was already built from (AI
+Settings, Performance, and Strategies were each folded into another page as a tab/section on 15 Aug 2026) --
+Bot Control and SmartAPI Health become two new tabs on `/settings`, not a fourth standalone page.
+
+**Implementation**: `/control` and `/smartapi-health` (`app/dashboard_routes.py`) are now bare 307 redirects to
+`/settings?tab=control`/`/settings?tab=health`, same shape as the existing `/ai-settings`/`/performance`/
+`/strategies` redirects. `settings_page`'s allowed-tab set extended to include `"control"`/`"health"`. The two
+removed route handlers' own context-gathering (`get_dashboard_summary(db, router.trade_manager.get_active_
+trade())` for Bot Control, `get_health_manager().latest(db)` for SmartAPI Health) moved into `_settings_
+context()`, the shared helper every `/settings` render already calls -- both new keys (`summary`, `health`)
+are populated on every render regardless of which tab is active, same reason `strategies`/`indexes`/
+`ai_settings` already are: Bootstrap tabs render every pane's markup unconditionally and toggle visibility with
+CSS, so a tab's own data can't be conditionally omitted. `POST /health-check`'s own redirect target updated
+from `/smartapi-health` to `/settings?tab=health` to match. `app/templates/control.html` and
+`app/templates/smartapi_health.html` are deleted outright -- their markup moved verbatim into two new tab-panes
+in `settings.html` (byte-identical content: same metric grids, same Broker Health component table, same status-
+color logic) -- and `settings.html` gained its first `{% block scripts %}`, carrying the `postAction`/
+`confirmKill` JS Bot Control's buttons already depended on, verbatim from the deleted template. Both nav links
+removed from `app/templates/base.html`, leaving one "Settings" entry where there were three.
+
+**Deliberately NOT touched**: neither page's own underlying data/actions. `get_dashboard_summary`, the `/api/
+start`/`/api/stop`/`/api/restart`/`/api/kill-switch`/`/api/reset-daily-lock` endpoints Bot Control's buttons
+call, and `HealthManager`/`get_health_manager()` are all unchanged -- this moves two pages' presentation into a
+third page's tab set, nothing about what either page actually reads or does.
+
+No test referenced either route, template, or route function directly (confirmed by grep before touching
+anything), so no test file needed changing. Full suite: 1450 passed, 1 pre-existing unrelated failure in
+`tests/test_daily_report_origination.py::test_generate_weekly_report_includes_origination_stats` (same failure
+confirmed present on `main` before this change, documented in the entry above). `python -c "import app.main"`
+imports cleanly.
+
+**Verified live**: started the real app via uvicorn against a scratch SQLite DB, logged in over real HTTP, and
+confirmed `/control` and `/smartapi-health` both 307 to their new `/settings?tab=...` targets and resolve to a
+real 200 on follow; confirmed `/settings` now renders seven tab buttons (`general`/`notifications`/
+`strategies`/`instruments`/`ai`/`control`/`health`) where it previously rendered five; confirmed the Bot
+Control tab shows the real bot status and all five action buttons, and the SmartAPI Health tab shows the real
+health-score/broker-component data (including a live "STOPPED"/"Warning" reading against the scratch
+environment's own dummy SmartAPI credentials); confirmed `POST /health-check` redirects to `/settings?tab=
+health` and that URL renders correctly; and confirmed the rendered nav no longer links to either old path.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After deploying,
+confirm the live nav shows one "Settings" entry (no separate "Bot Control"/"SmartAPI Health"), that the Bot
+Control tab's START/STOP/RESTART/KILL SWITCH/RESET DAILY LOCK buttons still work against the real trade
+manager, and that "Run Health Check" on the SmartAPI Health tab still re-runs a real broker health check and
+lands back on that same tab.
+
 ### Quick Scalp and Validated Signal's dedicated pages removed from the portal -- both dormant for weeks/months (5 Dec 2026)
 
 **Requested**: "I want to remove clutter from the portal and make it clean." Checked real activity before touching
