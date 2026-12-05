@@ -473,7 +473,7 @@ def _template_narrative(report_label: str, period_label: str, stats: dict[str, A
     if "by_provider" in stats:
         return _template_origination_narrative(period_label, stats)
     if "autonomous_stats" in stats and "agentic_stats" in stats:
-        return _template_daily_narrative(period_label, stats)
+        return _template_strategy_narrative(report_label, period_label, stats)
     lines = [f"{report_label.title()} for {period_label}."]
     total = stats.get("total_trades", 0)
     if not total:
@@ -505,14 +505,18 @@ def _template_narrative(report_label: str, period_label: str, stats: dict[str, A
     return "\n".join(lines)
 
 
-def _template_daily_narrative(period_label: str, stats: dict[str, Any]) -> str:
-    """Daily's own template-fallback narrative (30 Nov 2026) -- Daily no
-    longer carries a top-level SIGNAL population or origination_stats (see
-    generate_daily_summary's own docstring), so it needs its own dispatch
-    branch rather than falling into the generic SIGNAL-shaped path below,
-    which would read an empty top-level stats dict and wrongly report "no
-    closed trades" even on a day Autonomous AI/Agentic AI both traded."""
-    lines = [f"Daily Summary for {period_label}."]
+def _template_strategy_narrative(report_label: str, period_label: str, stats: dict[str, Any]) -> str:
+    """Shared template-fallback narrative for any report scoped to
+    Autonomous AI + Agentic AI only -- Daily (30 Nov 2026), and Weekly/
+    Monthly as of 5 Dec 2026. None of these three carry a top-level SIGNAL
+    population or origination_stats (see generate_daily_summary's own
+    docstring), so they need this dispatch branch rather than falling into
+    the generic SIGNAL-shaped path below, which would read an empty
+    top-level stats dict and wrongly report "no closed trades" even on a
+    period Autonomous AI/Agentic AI both traded. Pattern Discovery is
+    deliberately not part of this branch -- it still carries its own
+    trade_stats/origination_stats shape and is routed elsewhere above."""
+    lines = [f"{report_label.title()} for {period_label}."]
     lines.extend(_strategy_narrative_lines("Autonomous AI", stats.get("autonomous_stats")))
     lines.extend(_strategy_narrative_lines("Agentic AI", stats.get("agentic_stats")))
     lines.extend(_market_alignment_narrative_lines(stats.get("market_alignment")))
@@ -686,9 +690,9 @@ def _generate_narrative(db: Session, report_label: str, period_label: str, stats
             "concerns such as loss streaks or a low win rate. If an origination_stats block is present, "
             "summarize AI Origination's performance for the period as its own point -- it is a separate "
             "population from the strategy trades above, not a strategy itself. If autonomous_stats and "
-            "agentic_stats blocks are present instead (Daily reports only -- Daily is scoped to only these "
-            "two live strategies, with no general strategy/origination numbers), summarize each as its own "
-            "point using that label, not as a generic 'strategy'. If a market_alignment block "
+            "agentic_stats blocks are present instead (Daily, Weekly and Monthly reports -- these three are "
+            "scoped to only these two live strategies, with no general strategy/origination numbers), "
+            "summarize each as its own point using that label, not as a generic 'strategy'. If a market_alignment block "
             "is present (Daily reports only), summarize per index whether Autonomous AI's CE/PE trade lean "
             "matched that day's actual market direction (the alignment field), as its own point. If a data "
             "point is missing or zero, do not speculate about the reason."
@@ -737,10 +741,12 @@ def generate_daily_summary(db: Session, report_date: date | None = None) -> AIRe
     instruction) -- these are the only two strategies actually trading right
     now, and generating a narrative over SIGNAL/AI Origination populations
     (largely idle: TradingView signals off, AI Origination not the focus) was
-    pure wasted LLM prompt tokens on every run. Deliberately Daily-only, per
-    the instruction's own wording -- Weekly/Monthly/Pattern Discovery keep
-    their existing SIGNAL + origination_stats shape unchanged, both the
-    generator functions below and _template_narrative's dispatch for them."""
+    pure wasted LLM prompt tokens on every run. Weekly and Monthly were
+    rescoped the same way on 5 Dec 2026 (see generate_weekly_report/
+    generate_monthly_report below) -- Pattern Discovery is deliberately NOT
+    part of either instruction and keeps its existing SIGNAL +
+    origination_stats shape unchanged, both its own generator function and
+    _template_narrative's dispatch for it."""
     day = report_date or today_ist()
     autonomous_trades = _autonomous_ai_trades_between(db, day, day)
     agentic_trades = _agentic_ai_trades_between(db, day, day)
@@ -767,24 +773,34 @@ def generate_daily_summary(db: Session, report_date: date | None = None) -> AIRe
 
 
 def generate_weekly_report(db: Session, reference: date | None = None) -> AIReport:
+    """Scoped to Autonomous AI and Agentic AI only (5 Dec 2026, explicit
+    instruction) -- same reasoning and same shape as generate_daily_summary's
+    own 30 Nov 2026 rescoping, extended to Weekly on direct request. Pattern
+    Discovery was not named in that request and is untouched -- still reports
+    on the full SIGNAL + AI Origination population via its own generator."""
     ref = reference or today_ist()
     start, end = _week_bounds(ref)
-    trades = _closed_trades_between(db, start, end)
-    origination_trades = _origination_trades_between(db, start, end)
-    stats = _trade_stats(trades)
-    stats["origination_stats"] = _origination_trade_stats(origination_trades)
+    autonomous_trades = _autonomous_ai_trades_between(db, start, end)
+    agentic_trades = _agentic_ai_trades_between(db, start, end)
+    stats = {
+        "autonomous_stats": _trade_stats(autonomous_trades),
+        "agentic_stats": _trade_stats(agentic_trades),
+    }
     period_label = f"{start.strftime('%d %b %Y')} - {end.strftime('%d %b %Y')}"
     summary_text, provider, model = _generate_narrative(db, "weekly report", period_label, stats)
     return _save_report(db, ReportType.WEEKLY, start, end, f"Weekly Report - {period_label}", summary_text, stats, provider, model)
 
 
 def generate_monthly_report(db: Session, reference: date | None = None) -> AIReport:
+    """Same rescoping as generate_weekly_report above, same date (5 Dec 2026)."""
     ref = reference or today_ist()
     start, end = _month_bounds(ref)
-    trades = _closed_trades_between(db, start, end)
-    origination_trades = _origination_trades_between(db, start, end)
-    stats = _trade_stats(trades)
-    stats["origination_stats"] = _origination_trade_stats(origination_trades)
+    autonomous_trades = _autonomous_ai_trades_between(db, start, end)
+    agentic_trades = _agentic_ai_trades_between(db, start, end)
+    stats = {
+        "autonomous_stats": _trade_stats(autonomous_trades),
+        "agentic_stats": _trade_stats(agentic_trades),
+    }
     period_label = ref.strftime("%B %Y")
     summary_text, provider, model = _generate_narrative(db, "monthly report", period_label, stats)
     return _save_report(db, ReportType.MONTHLY, start, end, f"Monthly Report - {period_label}", summary_text, stats, provider, model)

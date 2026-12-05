@@ -63,9 +63,12 @@ def _trade(**overrides) -> StrategyTrade:
 # ---------------------------------------------------------------------------
 # 30 Nov 2026: "Daily summary should only report Autonomous AI and Agentic
 # AI, remove everything else (saves AI tokens)" -- Daily no longer computes a
-# SIGNAL population or origination_stats at all; Weekly/Monthly/Pattern
-# Discovery are untouched (see the tests further below, still asserting the
-# old shape for those three).
+# SIGNAL population or origination_stats at all. 5 Dec 2026: "Daily, Weekly
+# and monthly report should analyze active strategies only" extended the
+# exact same rescoping to Weekly and Monthly (see the tests further below
+# asserting their new autonomous_stats/agentic_stats shape) -- Pattern
+# Discovery was not named in that instruction and is untouched, still
+# asserting the old SIGNAL + origination_stats shape.
 # ---------------------------------------------------------------------------
 
 def test_generate_daily_summary_includes_autonomous_and_agentic_stats_only():
@@ -144,6 +147,26 @@ def test_template_narrative_dispatches_to_daily_shape_and_mentions_both_strategi
     assert "Agentic AI: 1 trades" in text
 
 
+def test_template_narrative_dispatches_to_strategy_shape_for_weekly_and_monthly_too():
+    # 5 Dec 2026: the same autonomous_stats/agentic_stats dispatch branch is
+    # now also reached by Weekly/Monthly report labels, not just Daily --
+    # confirms the report-type label (not a hardcoded "Daily") drives the
+    # rendered header.
+    stats = {
+        "autonomous_stats": {"total_trades": 3, "wins": 2, "losses": 1, "win_rate": 66.67, "net_pnl": 90.0, "by_strategy": {}},
+        "agentic_stats": {"total_trades": 2, "wins": 0, "losses": 2, "win_rate": 0.0, "net_pnl": -40.0, "by_strategy": {}},
+    }
+
+    weekly_text = _template_narrative("weekly report", "01 Dec 2026 - 05 Dec 2026", stats)
+    monthly_text = _template_narrative("monthly report", "December 2026", stats)
+
+    assert weekly_text.startswith("Weekly Report for 01 Dec 2026 - 05 Dec 2026.")
+    assert "Autonomous AI: 3 trades" in weekly_text
+    assert "Agentic AI: 2 trades" in weekly_text
+    assert monthly_text.startswith("Monthly Report for December 2026.")
+    assert "Autonomous AI: 3 trades" in monthly_text
+
+
 def test_template_narrative_mentions_origination_when_present_and_populated():
     stats = {
         "total_trades": 2, "wins": 1, "losses": 1, "win_rate": 50.0, "net_pnl": 50.0,
@@ -197,28 +220,93 @@ def test_template_narrative_dispatch_is_not_confused_by_origination_stats_key():
 
 
 # ---------------------------------------------------------------------------
-# 25 Aug 2026: "make ai origination part of every summary" -- extended from
-# Daily-only to Weekly, Monthly and Pattern Discovery too.
+# 25 Aug 2026: "make ai origination part of every summary" -- originally
+# extended from Daily-only to Weekly, Monthly and Pattern Discovery too.
+# 5 Dec 2026: "Daily, Weekly and monthly report should analyze active
+# strategies only" rescoped Weekly and Monthly the same way Daily already
+# was (30 Nov 2026) -- SIGNAL and AI Origination no longer appear in either,
+# replaced by the same autonomous_stats/agentic_stats shape. Only Pattern
+# Discovery (not named in the 5 Dec instruction) still carries
+# origination_stats, per the tests further below.
 # ---------------------------------------------------------------------------
 
-def test_generate_weekly_report_includes_origination_stats():
+def test_generate_weekly_report_includes_autonomous_and_agentic_stats_only():
+    # A fixed Thu reference (weekday 3) rather than date.today(), since
+    # _week_bounds only spans Mon-Fri -- date.today() can itself land on a
+    # weekend, which would put a "today"-stamped trade's exit outside the
+    # computed week and make this test flaky depending on when it runs.
+    reference = date(2026, 12, 3)
+    within_week = datetime.combine(reference, datetime.min.time()) + timedelta(hours=10)
     db = _make_session()
-    today = date.today()
-    db.add(_trade(trade_id="s-1", origin="SIGNAL", entry_time=utc_now(), exit_time=utc_now()))
+    db.add(_trade(trade_id="s-1", origin="SIGNAL", entry_time=within_week, exit_time=within_week))
     db.add(_trade(
         trade_id="o-1", origin="AI_ORIGIN_OPENAI", strategy_name="AI Origination - Bank Nifty",
         profit_loss=25.0, pnl_percent=2.5, result=TradeResult.WIN,
-        entry_time=utc_now(), exit_time=utc_now(),
+        entry_time=within_week, exit_time=within_week,
+    ))
+    db.add(_trade(
+        trade_id="a-1", origin="AUTONOMOUS_AI", strategy_name="Autonomous AI",
+        profit_loss=75.0, pnl_percent=7.5, result=TradeResult.WIN,
+        entry_time=within_week, exit_time=within_week,
+    ))
+    db.add(_trade(
+        trade_id="g-1", origin="AGENTIC_AI", strategy_name="Agentic AI - Nifty 50",
+        profit_loss=-30.0, pnl_percent=-3.0, result=TradeResult.LOSS,
+        entry_time=within_week, exit_time=within_week,
     ))
     db.commit()
 
-    report = generate_weekly_report(db, reference=today)
+    report = generate_weekly_report(db, reference=reference)
 
     stats = json.loads(report.stats_json)
-    assert stats["origination_stats"]["total_trades"] == 1
+    # SIGNAL and AI Origination no longer appear anywhere in Weekly's stats.
+    assert "total_trades" not in stats
+    assert "origination_stats" not in stats
+    assert stats["autonomous_stats"]["total_trades"] == 1
+    assert stats["autonomous_stats"]["wins"] == 1
+    assert stats["agentic_stats"]["total_trades"] == 1
+    assert stats["agentic_stats"]["losses"] == 1
 
 
-def test_generate_monthly_report_includes_origination_stats():
+def test_generate_weekly_report_reports_zero_trades_for_both_when_none_closed():
+    reference = date(2026, 12, 3)
+    within_week = datetime.combine(reference, datetime.min.time()) + timedelta(hours=10)
+    db = _make_session()
+    db.add(_trade(trade_id="s-1", origin="SIGNAL", entry_time=within_week, exit_time=within_week))  # ignored entirely now
+    db.commit()
+
+    report = generate_weekly_report(db, reference=reference)
+
+    stats = json.loads(report.stats_json)
+    assert stats["autonomous_stats"]["total_trades"] == 0
+    assert stats["agentic_stats"]["total_trades"] == 0
+    assert "No closed Autonomous AI trades were recorded in this period." in report.summary_text
+    assert "No closed Agentic AI trades were recorded in this period." in report.summary_text
+
+
+def test_generate_weekly_report_reports_agentic_trades_with_zero_autonomous_trades():
+    # Same early-return regression class fixed for Daily on 30 Nov 2026 --
+    # confirm Agentic AI's own section still renders correctly on a week
+    # with zero Autonomous AI trades.
+    reference = date(2026, 12, 3)
+    within_week = datetime.combine(reference, datetime.min.time()) + timedelta(hours=10)
+    db = _make_session()
+    db.add(_trade(
+        trade_id="g-1", origin="AGENTIC_AI", strategy_name="Agentic AI - Bank Nifty",
+        profit_loss=60.0, pnl_percent=6.0, result=TradeResult.WIN,
+        entry_time=within_week, exit_time=within_week,
+    ))
+    db.commit()
+
+    report = generate_weekly_report(db, reference=reference)
+
+    stats = json.loads(report.stats_json)
+    assert stats["autonomous_stats"]["total_trades"] == 0
+    assert stats["agentic_stats"]["total_trades"] == 1
+    assert "Agentic AI: 1 trades" in report.summary_text
+
+
+def test_generate_monthly_report_includes_autonomous_and_agentic_stats_only():
     db = _make_session()
     today = date.today()
     db.add(_trade(
@@ -226,13 +314,33 @@ def test_generate_monthly_report_includes_origination_stats():
         profit_loss=-15.0, pnl_percent=-1.5, result=TradeResult.LOSS,
         entry_time=utc_now(), exit_time=utc_now(),
     ))
+    db.add(_trade(
+        trade_id="a-1", origin="AUTONOMOUS_AI", strategy_name="Autonomous AI",
+        profit_loss=-20.0, pnl_percent=-2.0, result=TradeResult.LOSS,
+        entry_time=utc_now(), exit_time=utc_now(),
+    ))
     db.commit()
 
     report = generate_monthly_report(db, reference=today)
 
     stats = json.loads(report.stats_json)
-    assert stats["origination_stats"]["total_trades"] == 1
-    assert stats["origination_stats"]["losses"] == 1
+    assert "total_trades" not in stats
+    assert "origination_stats" not in stats
+    assert stats["autonomous_stats"]["total_trades"] == 1
+    assert stats["autonomous_stats"]["losses"] == 1
+    assert stats["agentic_stats"]["total_trades"] == 0
+
+
+def test_generate_monthly_report_reports_zero_trades_for_both_when_none_closed():
+    db = _make_session()
+    db.add(_trade(trade_id="s-1", origin="SIGNAL"))  # ignored entirely now
+    db.commit()
+
+    report = generate_monthly_report(db, reference=date.today())
+
+    stats = json.loads(report.stats_json)
+    assert stats["autonomous_stats"]["total_trades"] == 0
+    assert stats["agentic_stats"]["total_trades"] == 0
 
 
 def test_generate_pattern_discovery_includes_origination_stats():

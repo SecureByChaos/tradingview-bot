@@ -295,6 +295,78 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Daily, Weekly and Monthly reports now scoped to Autonomous AI + Agentic AI only -- Pattern Discovery untouched (5 Dec 2026)
+
+**Requested**: "Daily, Weekly and monthly report should analyze active strategies only." Directly extends the
+30 Nov 2026 rescoping of `generate_daily_summary` (Autonomous AI + Agentic AI only, dropping SIGNAL and AI
+Origination -- "those are the only two strategies actually trading") to the two other periodic report types
+that still carried the old shape. **Pattern Discovery was not named in this instruction and is deliberately
+left untouched** -- it still reports on the full SIGNAL population plus `origination_stats`, same as before.
+
+**Implementation** (`app/reports.py`): `generate_weekly_report`/`generate_monthly_report` no longer call
+`_closed_trades_between`/`_origination_trades_between` at all -- both now call `_autonomous_ai_trades_between`/
+`_agentic_ai_trades_between` (the exact helpers already built for Daily) over their own `_week_bounds`/
+`_month_bounds` window, populating `stats["autonomous_stats"]`/`stats["agentic_stats"]` via the existing
+generic `_trade_stats()`, replacing the old top-level `total_trades`/`by_strategy` + nested `origination_stats`
+shape byte-for-byte with Daily's own shape. Neither gained a `market_alignment` block -- that stays
+Daily-only, since "market direction today" and "CE/PE lean today" are inherently single-day concepts, same
+reasoning as the original 22 Sep 2026 entry establishing it.
+
+**The template-fallback narrative needed a rename, not a new function.** `_template_daily_narrative` (checked
+via `"autonomous_stats" in stats and "agentic_stats" in stats` in `_template_narrative`'s dispatch) is renamed
+`_template_strategy_narrative` and now takes `report_label` instead of hardcoding "Daily Summary" -- the exact
+same dispatch branch now renders "Weekly Report for ..." / "Monthly Report for ..." / "Daily Summary for ..."
+correctly from whichever label `_generate_narrative` passed in, reusing the existing `_strategy_narrative_lines`
+helper for both Autonomous AI and Agentic AI paragraphs exactly as Daily already did. The OpenAI-narrative
+prompt's own clause describing `autonomous_stats`/`agentic_stats` updated from "(Daily reports only)" to
+"(Daily, Weekly and Monthly reports)" to match; the `market_alignment` clause is untouched, still correctly
+Daily-only. `generate_pattern_discovery`, `_template_pattern_narrative`, `_origination_narrative_lines`,
+`_closed_trades_between` and `_origination_trades_between` are all byte-for-byte unchanged -- confirmed via
+`git diff --stat`, since Pattern Discovery and the standalone AI Origination Summary report
+(`generate_origination_summary`) both still need them.
+
+**A pre-existing, unrelated flaky test was replaced in the same pass, not just inherited.**
+`test_generate_weekly_report_includes_origination_stats` was already documented elsewhere in this file as a
+wall-clock-dependent pre-existing failure -- `_week_bounds` only spans Monday-Friday, and that test (like
+several others in the same file) stamped its trade's exit time with `utc_now()`/`date.today()`, which falls
+outside the computed week whenever the suite happens to run on a weekend. Its replacement, and the three new
+weekly tests added alongside it, all use a fixed reference date (`date(2026, 12, 3)`, a Thursday) with an
+explicit `within_week` timestamp instead of `date.today()` -- removes the flake rather than reproducing it in
+the new shape.
+
+9 tests changed/added in `tests/test_daily_report_origination.py`: the three old Weekly/Monthly
+`origination_stats`-shape tests replaced with their `autonomous_stats`/`agentic_stats` equivalents (including
+a population seeded with all four origins at once to prove SIGNAL/AI Origination are now invisible to both
+report types, a zero-trades-for-both case, and the Agentic-present-with-zero-Autonomous-AI regression -- same
+three-test shape Daily's own 30 Nov entry used), one new direct `_template_narrative` dispatch test confirming
+the same `autonomous_stats`+`agentic_stats` shape renders correctly under both "weekly report" and "monthly
+report" labels (not just "daily summary"). Every Pattern-Discovery-specific and market-alignment-specific test
+in the same file is untouched and still passes unmodified -- confirms those stay genuinely unaffected. Full
+suite: 1455 passed (`tests/` directory), up from 1450 (net +5: two replaced tests removed their old shape,
+seven new tests added; the previously-documented wall-clock flake in this exact file is gone, not just not
+hit this run -- the fixed-reference-date rewrite removes the underlying cause). `python -c "import app.main"`
+imports cleanly.
+
+**Verified live**: generated real Weekly and Monthly reports via a scratch SQLite DB seeded with one trade per
+origin (SIGNAL, AI_ORIGIN_OPENAI, AUTONOMOUS_AI, AGENTIC_AI) dated inside a real computed week/month window,
+confirmed both reports' persisted `stats_json` have no `total_trades`/`origination_stats` key and the correct
+`autonomous_stats`/`agentic_stats` figures, and confirmed the real template-fallback narrative text reads
+"Weekly Report for 30 Nov 2026 - 04 Dec 2026." / "Monthly Report for December 2026." with both strategies named
+by label. Started the real app via uvicorn, logged in over real HTTP, POSTed `/reports/weekly/generate` and
+`/reports/monthly/generate` for real, and confirmed `/reports?report_type=WEEKLY`/`?report_type=MONTHLY` both
+render 200 with the new report cards showing the correct narrative and stats JSON -- the only "AI Origination"
+text on either page is the toolbar's own static "AI Origination Summary" button/dropdown option, unrelated to
+the generated report content. Separately confirmed `generate_pattern_discovery` against the same seeded DB
+still returns both `trade_stats` and `origination_stats` keys, and that `/reports` (no filter), `/` and
+`/settings` all still render 200 unaffected.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After deploying,
+confirm the next real scheduled `run_weekly_report_job`/`run_monthly_report_job` firing (Friday close /
+last trading day of the month) produces a report whose `stats_json` has only `autonomous_stats`/`agentic_stats`
+keys, and that the AI-generated narrative (if a real provider is configured) actually names Autonomous AI and
+Agentic AI by label rather than reading as a generic, unlabeled "strategy" summary -- same open question the
+30 Nov Daily entry already raised, now extended to these two report types as well.
+
 ### Bot Control, SmartAPI Health and Settings combined into a single menu entry (5 Dec 2026, same day)
 
 **Requested**, directly after the nav decluttering above: "Also bot control, smartapi health and settings should
