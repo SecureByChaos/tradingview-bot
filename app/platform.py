@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from app.database import SessionLocal
 from app.db_models import AIOriginationLog, AutonomousAILog, BotState, BotStatus, Candle, DailyStats, IndexConfig, IndexPriceTick, IndexSymbol, LogEvent, PlatformSettings, StrategyConfig, StrategyDailyStats, StrategyStats, StrategyTrade, StrategyTradeTick, TradeRecord, TradeResult, TradeStatus, TradingMode
 from app.market_context import ADX_NO_TREND, ADX_TRENDING
-from app.market_data import ONE_MINUTE
+from app.market_data import ONE_MINUTE, load_bars
 from app.signal_validation import check_market_hours
 from app.time_utils import duration_label, format_ist, iso_utc, to_ist, utc_now
 
@@ -950,6 +950,10 @@ def origin_label(origin: str | None) -> str:
     if origin.startswith("AI_ORIGIN_"):
         provider = origin[len("AI_ORIGIN_"):].title()
         return f"AI Origin · {provider}"
+    if origin == "AUTONOMOUS_AI":
+        return "Autonomous AI"
+    if origin == "AGENTIC_AI":
+        return "Agentic AI"
     return origin
 
 
@@ -964,13 +968,26 @@ def get_open_trades_with_ticks(db: Session, tick_limit: int = 20) -> list[dict[s
     "The origin field is the isolation mechanism": that exact bug once put
     AI_ALT_* trades where they didn't belong. AI_ALT_* evaluation trades are
     still deliberately excluded -- they're a shadow/comparison feature, not a
-    position anyone is holding."""
+    position anyone is holding.
+
+    5 Dec 2026: AUTONOMOUS_AI and AGENTIC_AI added too (exact `==` match, two
+    single fixed values, not provider-suffixed families) -- requested
+    directly ("Dashboard page should accommodate agentic ai trades"), and
+    Autonomous AI gets the identical fix since it had the same gap. Both
+    already have their own dedicated page; this only also surfaces their
+    open positions on the main dashboard, same as AI Origination's own
+    15 Aug 2026 fold-in."""
     trades = list(
         db.scalars(
             select(StrategyTrade)
             .where(
                 StrategyTrade.status == TradeStatus.OPEN,
-                or_(StrategyTrade.origin == "SIGNAL", StrategyTrade.origin.like("AI_ORIGIN_%")),
+                or_(
+                    StrategyTrade.origin == "SIGNAL",
+                    StrategyTrade.origin.like("AI_ORIGIN_%"),
+                    StrategyTrade.origin == "AUTONOMOUS_AI",
+                    StrategyTrade.origin == "AGENTIC_AI",
+                ),
             )
             .order_by(StrategyTrade.entry_time.desc())
         )
@@ -1011,6 +1028,113 @@ def get_open_trades_with_ticks(db: Session, tick_limit: int = 20) -> list[dict[s
             }
         )
     return result
+
+
+def _nearest_bar_index(bars: list[Any], target_naive_ist: datetime) -> int | None:
+    """Index of the bar whose own minute covers (or most closely precedes)
+    target_naive_ist -- used to read a trade's marker y-value off the same
+    price series already being charted, rather than a separately-stored spot
+    price. None only when bars is empty; otherwise clamped into range (a
+    target before the session open maps to the first bar, one after the
+    last stored bar maps to the last)."""
+    if not bars:
+        return None
+    if target_naive_ist <= bars[0].ts_ist:
+        return 0
+    for i in range(len(bars) - 1, -1, -1):
+        if bars[i].ts_ist <= target_naive_ist:
+            return i
+    return 0
+
+
+_PRICE_CHART_ORIGINS = ("AUTONOMOUS_AI", "AGENTIC_AI")
+
+
+def get_index_intraday_charts(db: Session, day: date | None = None) -> list[dict[str, Any]]:
+    """Per enabled index: today's (or an explicit day's) 1-minute close-price
+    series, plus entry/exit markers for Autonomous AI and Agentic AI trades
+    on that index that day -- requested directly: "it should show banknifty
+    and nifty50 charts as well... show the trades bought and sale in the
+    chart itself for each strategy." Scoped to these two origins only, same
+    "active strategies" convention the 5 Dec 2026 report rescoping already
+    settled on -- SIGNAL and AI Origination are both largely idle and would
+    mostly add historical clutter to a live chart.
+
+    A marker's y-value is read off this same bar series (the nearest bar at
+    or before the trade's own entry/exit time) rather than a stored spot
+    price -- StrategyTrade.spot_at_entry is only ever populated for
+    AI_ORIGIN_* trades (see its own docstring), null for both origins this
+    covers, so there is no existing stored number to reuse."""
+    day = day or today_ist()
+    day_start_naive = datetime.combine(day, datetime.min.time())
+    day_end_naive = day_start_naive + timedelta(days=1)
+
+    charts: list[dict[str, Any]] = []
+    for index in db.scalars(select(IndexConfig).where(IndexConfig.enabled.is_(True)).order_by(IndexConfig.symbol)):
+        bars = load_bars(db, index.symbol, ONE_MINUTE, start=day_start_naive, end=day_end_naive)
+        labels = [bar.ts_ist.strftime("%H:%M") for bar in bars]
+        prices = [bar.close for bar in bars]
+
+        # 30-hour lookback then a precise to_ist().date() filter in Python --
+        # same pattern get_autonomous_ai_today_highlights already uses for
+        # "today", since SQLite doesn't round-trip tzinfo and a plain
+        # func.date() on the stored UTC column can't be trusted.
+        candidate_trades = list(
+            db.scalars(
+                select(StrategyTrade).where(
+                    StrategyTrade.index_symbol == index.symbol,
+                    StrategyTrade.origin.in_(_PRICE_CHART_ORIGINS),
+                    StrategyTrade.entry_time >= utc_now() - timedelta(hours=30),
+                )
+            )
+        )
+
+        markers: list[dict[str, Any]] = []
+        for trade in candidate_trades:
+            entry_ist = to_ist(trade.entry_time)
+            if entry_ist is not None and entry_ist.date() == day:
+                bar_index = _nearest_bar_index(bars, entry_ist.replace(tzinfo=None))
+                if bar_index is not None:
+                    markers.append(
+                        {
+                            "bar_index": bar_index,
+                            "price": bars[bar_index].close,
+                            "time_label": entry_ist.strftime("%H:%M"),
+                            "kind": "ENTRY",
+                            "direction": trade.signal,
+                            "strategy": origin_label(trade.origin),
+                            "trade_id": trade.trade_id,
+                            "result": None,
+                        }
+                    )
+            if trade.status == TradeStatus.CLOSED:
+                exit_ist = to_ist(trade.exit_time)
+                if exit_ist is not None and exit_ist.date() == day:
+                    bar_index = _nearest_bar_index(bars, exit_ist.replace(tzinfo=None))
+                    if bar_index is not None:
+                        markers.append(
+                            {
+                                "bar_index": bar_index,
+                                "price": bars[bar_index].close,
+                                "time_label": exit_ist.strftime("%H:%M"),
+                                "kind": "EXIT",
+                                "direction": trade.signal,
+                                "strategy": origin_label(trade.origin),
+                                "trade_id": trade.trade_id,
+                                "result": trade.result,
+                            }
+                        )
+
+        charts.append(
+            {
+                "symbol": index.symbol,
+                "display_name": index.display_name or index.symbol,
+                "labels": labels,
+                "prices": prices,
+                "markers": markers,
+            }
+        )
+    return charts
 
 
 def get_validated_signal_trades(db: Session) -> list[StrategyTrade]:

@@ -295,6 +295,92 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Main dashboard gets Autonomous AI/Agentic AI in Active Trades, plus per-index intraday charts with entry/exit markers (5 Dec 2026)
+
+**Requested**: "Dashboard page should accommodate agentic ai trades. Also it should show banknifty and nifty50
+charts as well. Also show the trades bought and sale in the chart itself for each strategy." Asked for discussion
+before building, so investigated first and surfaced three real design decisions via `AskUserQuestion` rather than
+guessing at any of them:
+
+1. **Active Trades' own gap wasn't just Agentic AI.** `get_open_trades_with_ticks()` (`app/platform.py`) matched
+   `SIGNAL`/`AI_ORIGIN_%` only -- Autonomous AI had the exact identical missing-from-the-dashboard gap as Agentic
+   AI, confirmed by reading the function directly before answering. Asked whether to fix both or just the one
+   named -- **both (chosen)**, same "same bug, same fix" precedent as every origin-isolation gap this project has
+   hit before (the AI Origination fold-in, 15 Aug 2026, is the direct precedent this entry's own docstring cites).
+2. **Which trades the new charts should mark.** Every origin (including long-idle SIGNAL/AI Origination) vs. just
+   the two origins actually trading today -- **Autonomous AI + Agentic AI only (chosen)**, reusing the exact
+   "active strategies" scoping the 30 Nov/5 Dec 2026 report rescoping already settled project-wide, rather than
+   inventing a second, inconsistent definition of "active" for this one feature.
+3. **Chart type.** A full OHLC candlestick needs a charting library this app doesn't load anywhere yet; a plain
+   intraday line chart reuses Chart.js, already loaded for the per-trade premium sparklines. **Line chart (chosen)**.
+
+**Implementation** (`app/platform.py`): `origin_label()` gained two new branches (`AUTONOMOUS_AI` -> "Autonomous
+AI", `AGENTIC_AI` -> "Agentic AI") -- previously fell through to the bare origin string. `get_open_trades_with_
+ticks()`'s `or_(...)` origin filter widened to also match `StrategyTrade.origin == "AUTONOMOUS_AI"`/`== "AGENTIC_
+AI"` (exact match, two single fixed values, not `LIKE`-matched provider families like `AI_ORIGIN_%`) -- both
+origins already have their own dedicated page; this only also surfaces their open positions on the shared Active
+Trades panel, same as AI Origination's own 15 Aug fold-in.
+
+New `get_index_intraday_charts(db, day=None)`: for each enabled `IndexConfig`, loads today's (or an explicit day's)
+`ONE_MINUTE` bars via `load_bars` (already-stored candle history, zero new SmartAPI cost) and builds a `labels`
+("HH:MM")/`prices` (close) pair, then finds every `AUTONOMOUS_AI`/`AGENTIC_AI` trade on that index via the standard
+30-hour-lookback-then-`to_ist(...).date() == day`-in-Python pattern this project always uses for "today" filters
+(SQLite doesn't round-trip tzinfo, so a SQL-level `func.date()` on the UTC-stored column can't be trusted -- same
+pattern `get_autonomous_ai_today_highlights` already established). Each trade contributes an ENTRY marker (always,
+if its own entry falls on the target day) and, once `CLOSED`, an EXIT marker (if its own exit falls on the target
+day) -- new `_nearest_bar_index()` locates the bar at or just before the trade's own entry/exit instant and the
+marker's y-value is read straight off that bar's `close`, **not** a stored spot price: `StrategyTrade.spot_at_
+entry` is documented as populated only for `AI_ORIGIN_*` trades, null for both origins this feature covers, so
+there was no existing number to reuse and this keeps every marker self-consistent with the line it's drawn on.
+Wired into `_live_dashboard_data()` (`app/dashboard_routes.py`) as a new `"charts"` key, reaching both the initial
+page render and the existing 10s `/api/live-dashboard` poll with no second plumbing path.
+
+**Frontend** (`live_dashboard.html` + `dashboard.css`): new "Price action" section with one `.chart-card` per
+enabled index. Each chart combines one `type: 'line'` price-series dataset with up to four `type: 'scatter'`
+marker datasets (Autonomous AI/Agentic AI x ENTRY/EXIT), triangle point markers rotated 0°/180° for bought/sold
+and colored per strategy, a custom tooltip rendering e.g. "Autonomous AI bought Call at 10:05" (with a `(WIN)`/
+`(LOSS)` suffix on exits), and a `type: 'linear'` x-axis keyed on bar index with a `ticks.callback` mapping back
+to the real "HH:MM" label. New `.chart-grid`/`.chart-card`/`.chart-card-wrap`/`.chart-legend` CSS, mirroring the
+existing `.trade-card-grid`/`.highlights-grid` naming convention already used elsewhere on this page.
+
+**A real bug caught before shipping, not by the tests**: the EXIT marker's `result` field was initially written as
+`trade.result.value if trade.result else None` -- but `StrategyTrade.result` is a plain, non-nullable `String(16)`
+column (default `"OPEN"`), not an enum object, confirmed by checking every other reader of this field in the same
+file (`"result": trade.result`, no `.value`, at the existing CSV-export call site). Calling `.value` on a string
+would have raised `AttributeError` the first time a closed trade's chart marker was actually built. Fixed to the
+plain `trade.result` before any test ran against it.
+
+24 new tests: `tests/test_active_trades_ai_origination.py` (+4 -- the two new `origin_label` branches, both new
+origins appearing in `get_open_trades_with_ticks()` with their correct `source_label`, closed trades from either
+origin still excluded) and `tests/test_index_intraday_charts.py` (new file, 20 -- `_nearest_bar_index`'s empty/
+before-first/after-last/exact-match/between-bars cases; `get_index_intraday_charts`'s labels/prices from seeded
+candles, the disabled-index exclusion, the display-name fallback, an open trade producing an ENTRY-only marker, a
+closed trade producing both ENTRY and EXIT markers with the correct bar index/price/time label/result, `SIGNAL`/
+`AI_ORIGIN_*`/`AI_ALT_*` trades excluded, a different-index trade excluded, a different-day trade excluded, and
+the no-`day`-argument default). Test fixtures anchor their trade/candle timestamps to the real `today_ist()`
+rather than a fixed calendar date, confirmed necessary by first running them against a hardcoded date and watching
+every marker-producing test fail at 0 markers -- the 30-hour SQL lookback filters out anything that far from the
+real wall clock before the function's own day-matching logic is ever reached. Full suite: 1472 passed, 1
+pre-existing unrelated wall-clock-dependent flake in `tests/test_validated_signal.py` (documented repeatedly
+elsewhere in this file -- fails after Validated Signal's own 11:15/15:10 IST hard session-exit cutoff).
+`python -c "import app.main"` imports cleanly.
+
+**Verified live**: seeded a scratch SQLite DB with both enabled indexes, 60 minutes of real `ONE_MINUTE` candles
+for each, one open `AUTONOMOUS_AI` trade on Bank Nifty, and one closed (`WIN`) `AGENTIC_AI` trade on Nifty, started
+the real app via uvicorn, logged in over real HTTP, and confirmed both `/` and `/api/live-dashboard` return 200
+with the exact expected shape: `trades` includes the open Autonomous AI position with `source_label: "Autonomous
+AI"`; `charts` carries both indexes' real labels/prices, Bank Nifty's chart shows a single ENTRY marker at the
+correct bar index/price, and Nifty's shows both an ENTRY and an EXIT marker (`result: "WIN"`) at their correct
+bar indices. Confirmed the rendered page's `initialData.charts` embeds the same real seeded data with no Jinja/
+traceback errors, and that the Active Trades panel's badge renders "Autonomous AI" as plain text. Confirmed
+`/autonomous-ai`, `/agentic-ai`, `/settings`, and `/history` all still render 200, unaffected by this change.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After deploying,
+confirm the live dashboard's new "Price action" section renders both index charts during real market hours with
+real candle data, and that a real Autonomous AI or Agentic AI trade opening/closing produces a marker at the
+correct point on the chart within the existing 10s poll cycle -- this sandbox could only confirm the data shape
+and a single poll snapshot, not a live-updating session.
+
 ### Daily, Weekly and Monthly reports now scoped to Autonomous AI + Agentic AI only -- Pattern Discovery untouched (5 Dec 2026)
 
 **Requested**: "Daily, Weekly and monthly report should analyze active strategies only." Directly extends the

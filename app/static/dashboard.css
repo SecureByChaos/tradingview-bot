@@ -89,6 +89,13 @@ h1, h2, h3, h4, h5 { letter-spacing: 0; }
 .trade-card-figures .label { color: var(--muted); font-size: .72rem; }
 .trade-card-figures .value { font-size: .95rem; font-weight: 600; }
 .trade-chart-wrap { position: relative; width: 100%; height: 100px; }
+/* Price action (live dashboard, per-index intraday chart with trade markers) */
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1rem; }
+.chart-card { padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.chart-card-header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .5rem; }
+.chart-card-wrap { position: relative; width: 100%; height: 220px; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .5rem; font-size: .72rem; color: var(--muted); }
+.chart-legend-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: .3rem; }
 /* Today's Highlights (live dashboard, AI Origination) */
 .highlights-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
 .vs-card { padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
