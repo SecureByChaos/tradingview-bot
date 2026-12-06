@@ -295,6 +295,40 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Sidebar menu gets icons + a pill-shaped active state -- clarified the color change is already app-wide (6 Dec 2026, same day)
+
+**Requested**: "I want changes across the application not just login. Change the color scheme of the entire
+application and modern menu." The color-scheme worry was a misunderstanding, not a real gap -- clarified
+rather than silently rebuilt: `dashboard.css` is one shared stylesheet every template loads via `base.html`,
+confirmed by re-screenshotting a real logged-in dashboard page (not just login) showing the same teal tokens.
+The genuinely new ask was the menu. Asked via `AskUserQuestion` for a concrete direction rather than guessing
+at "modern" -- user chose **icon-led, same structure**: add an icon per nav item, keep the flat list, replace
+the active item's left-border strip with a rounded pill highlight.
+
+**Implementation**: `app/templates/base.html`'s nav links each gained an inline SVG icon (feather-style
+outline icons, `stroke="currentColor"`, no external icon font/CDN -- zero new network dependency, matches
+this project's existing no-extra-CDN discipline) -- home/dashboard, trending-up/history, cpu/Autonomous AI,
+zap/Agentic AI, gear/Settings, bar-chart/Reports, file-text/Logs, log-out/Logout. `app/static/dashboard.css`:
+`.sidebar a` gained `display: flex` so the icon and label sit in a row, a new `.nav-icon` class (18px, muted
+opacity, brightens on hover/active), and `.sidebar a.active` replaced its old `box-shadow: inset 2px 0 0
+var(--accent)` left-border-strip look with a solid `var(--accent-soft-strong)` pill fill (the link's own
+existing `border-radius: 999px`, bumped from `var(--radius-sm)`, makes the whole row read as a pill, not just
+the text).
+
+`python3.11 -m pytest tests/ -q`: 1478 passed (unchanged), same pre-existing unrelated wall-clock flake.
+`python3.11 -c "import app.main"` imports cleanly. CSS brace balance confirmed (129/129).
+
+**Verified live**: started the real app via uvicorn, logged in with a real headless browser (Node Playwright/
+Chromium, same reason as prior entries -- no Python `playwright` package in this sandbox), confirmed all 8
+nav links render an `svg.nav-icon` and screenshotted the sidebar directly: the active "Dashboard" item shows
+a solid rounded teal pill with its icon tinted to the accent color, every other item shows a muted icon with
+no pill. Confirmed `/`, `/history`, `/settings`, `/reports` all still render 200 with no new Jinja errors.
+
+**Not verified against a real unblocked CDN** -- same standing sandbox limitation as the two entries below
+(Bootstrap's CDN is blocked here). Confirm after deploying that the icons/pill render correctly against a
+real, unblocked `cdn.jsdelivr.net` and that the mobile hamburger menu (untouched by this change) still opens
+the same icon-led nav correctly on a narrow viewport.
+
 ### Portal accent color changed to teal/emerald, plus a small hover-polish touch (6 Dec 2026, same day)
 
 **Requested**, directly after the visual-refresh entry below shipped: "I want to change color scheme and
