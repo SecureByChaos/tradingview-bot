@@ -198,7 +198,7 @@ def history(
     strategy: str = "",
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> HTMLResponse:
-    origin_filter = origin if origin in ("signal", "ai_origin") else None
+    origin_filter = origin if origin in ("signal", "ai_origin", "autonomous_ai", "agentic_ai") else None
     # The strategy sub-filter only makes sense paired with Signal Only --
     # AI trades don't have a real StrategyConfig-backed strategy name -- so a
     # stray ?strategy= on another origin is ignored rather than silently
@@ -458,7 +458,7 @@ def history_export(
     """CSV export of the Trade History table, honoring whatever filter/date-range/
     origin/strategy is currently applied on the page -- same query as the HTML
     view, just written out as a file instead of rendered."""
-    origin_filter = origin if origin in ("signal", "ai_origin") else None
+    origin_filter = origin if origin in ("signal", "ai_origin", "autonomous_ai", "agentic_ai") else None
     strategy_filter = strategy if origin == "signal" and strategy else None
     trades = list(db.scalars(
         strategy_trades_query_for_filter(filter, parse_date(start), parse_date(end), origin_filter, strategy_filter)

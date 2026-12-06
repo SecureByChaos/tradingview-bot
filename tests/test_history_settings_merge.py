@@ -54,6 +54,35 @@ def test_ai_alt_origin_value_no_longer_filters():
     assert {t.trade_id for t in trades} == {"t-signal", "t-alt"}
 
 
+def test_autonomous_ai_origin_filters_to_exact_match():
+    # 6 Dec 2026: Trade History's Origin dropdown gained "Autonomous AI Only" /
+    # "Agentic AI Only" -- the user was tracking Agentic AI progress toward a
+    # real-money decision via the app itself and had no way to isolate just
+    # that origin from "All Trades". Exact == match, not LIKE, since both are
+    # single fixed origin values.
+    db = _make_session()
+    db.add(_trade(trade_id="t-auto", origin="AUTONOMOUS_AI"))
+    db.add(_trade(trade_id="t-agentic", origin="AGENTIC_AI"))
+    db.add(_trade(trade_id="t-signal", origin="SIGNAL"))
+    db.commit()
+
+    trades = list(db.scalars(strategy_trades_query_for_filter("today", None, None, "autonomous_ai")))
+
+    assert [t.trade_id for t in trades] == ["t-auto"]
+
+
+def test_agentic_ai_origin_filters_to_exact_match():
+    db = _make_session()
+    db.add(_trade(trade_id="t-auto", origin="AUTONOMOUS_AI"))
+    db.add(_trade(trade_id="t-agentic", origin="AGENTIC_AI"))
+    db.add(_trade(trade_id="t-origin-ai", origin="AI_ORIGIN_OPENAI"))
+    db.commit()
+
+    trades = list(db.scalars(strategy_trades_query_for_filter("today", None, None, "agentic_ai")))
+
+    assert [t.trade_id for t in trades] == ["t-agentic"]
+
+
 def test_strategy_name_filter_applies_at_query_level():
     db = _make_session()
     db.add(_trade(trade_id="t-bnv7", origin="SIGNAL", strategy_name="BNV7"))

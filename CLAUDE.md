@@ -295,6 +295,44 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Trade History's Origin filter gets "Autonomous AI Only" / "Agentic AI Only" -- a real UI gap, found by the user hitting it directly (6 Dec 2026)
+
+**Found, not requested outright**: a screenshot of the live `/history` page's Origin dropdown on mobile,
+showing only "All Trades" / "Signal Only" / "AI Origination Only" -- while discussing Agentic AI's real-money
+readiness (its own daily automated check, see the entry below), the user went to check progress themselves in
+the app and had no way to isolate just Agentic AI's trades from everything else. `strategy_trades_query_
+for_filter()` (`app/platform.py`) only ever recognized `"signal"`/`"ai_origin"` -- `AUTONOMOUS_AI` and
+`AGENTIC_AI` are two of this project's four live origins (see "The `origin` field is the isolation
+mechanism" above) and have had their own dedicated tracking pages since 31 Aug/25 Oct 2026, but Trade
+History's own filter -- the one place with a cross-strategy, date-rangeable, exportable view -- never
+gained a way to isolate either one specifically.
+
+**Implementation**: two new `elif` branches in `strategy_trades_query_for_filter`, exact `==` match (not
+`LIKE`) since both are single fixed origin values, not provider-suffixed families the way `AI_ORIGIN_%` is
+-- `origin == "autonomous_ai"` -> `StrategyTrade.origin == "AUTONOMOUS_AI"`, `origin == "agentic_ai"` ->
+`StrategyTrade.origin == "AGENTIC_AI"`. Both `history()` and `history_export()` (`app/dashboard_routes.py`)
+had their `origin if origin in (...)` allow-list extended to match -- CSV export and the HTML view share
+the exact same query function, so both honor the new filter identically with no separate plumbing. Two new
+`<option>`s added to the dropdown in `history.html`, right after "AI Origination Only". The strategy
+sub-filter (shown only for Signal Only) is unaffected -- its own `origin == "signal"` gate already excludes
+every other origin value, new ones included, with no change needed.
+
+2 new tests in `tests/test_history_settings_merge.py`: each new origin value filters to an exact match and
+excludes every other origin (including the other new one, and the existing `AI_ORIGIN_%`/`SIGNAL` values).
+Full suite: 1479 passed (was 1477). `python -c "import app.main"` imports cleanly.
+
+**Verified live**, not just unit-tested: started the real app via uvicorn-equivalent (FastAPI `TestClient`)
+against a scratch SQLite DB, seeded one open trade per origin (`AUTONOMOUS_AI`, `AGENTIC_AI`, `SIGNAL`,
+`AI_ORIGIN_OPENAI`) at four distinct strikes, logged in over real HTTP, and confirmed `/history?origin=
+autonomous_ai`/`?origin=agentic_ai` each show only their own trade's strike with zero leakage from the
+other three origins, the dropdown renders both new options with the correct one marked `selected`, and
+`/history/export?origin=autonomous_ai` (the CSV path) honors the same filter.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After
+deploying, confirm the live `/history` page's Origin dropdown shows "Autonomous AI Only" and "Agentic AI
+Only", and that selecting either one on a real trade history (not a scratch DB) shows only that origin's
+trades.
+
 ### Dashboard: "Market conditions" merged into the price charts; "Today's highlights" removed outright (5 Dec 2026, same day)
 
 **Requested**, same day as the entry directly below this one: "Also market conditions should be merged in
