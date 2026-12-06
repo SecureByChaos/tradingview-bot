@@ -418,6 +418,12 @@ def strategy_trades_query_for_filter(
         # filterable from Trade History -- see CLAUDE.md, "AI Alternatives
         # removed from Trade History").
         query = query.where(StrategyTrade.origin.like("AI_ORIGIN_%"))
+    elif origin == "autonomous_ai":
+        # Exact match -- AUTONOMOUS_AI is one single fixed origin value, not a
+        # provider-suffixed family like AI_ORIGIN_%.
+        query = query.where(StrategyTrade.origin == "AUTONOMOUS_AI")
+    elif origin == "agentic_ai":
+        query = query.where(StrategyTrade.origin == "AGENTIC_AI")
     if strategy_name:
         query = query.where(StrategyTrade.strategy_name == strategy_name)
     return query.order_by(StrategyTrade.entry_time.desc())
