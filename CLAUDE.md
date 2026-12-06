@@ -295,6 +295,40 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Portal accent color changed to teal/emerald, plus a small hover-polish touch (6 Dec 2026, same day)
+
+**Requested**, directly after the visual-refresh entry below shipped: "I want to change color scheme and
+visually appealing style." Asked via `AskUserQuestion` for a concrete accent direction rather than guessing
+at "visually appealing" -- user chose **teal/emerald**.
+
+**Implementation, `app/static/dashboard.css` only**: `--accent` (`#5b8cff` -> `#2dd4bf`, teal-400) and
+`--accent-2` (`#7c6bff` -> `#10b981`, emerald-500) retinted, plus every hardcoded `rgba(91, 140, 255, ...)`/
+`rgba(124, 107, 255, ...)` literal scattered through the file (the sidebar-brand dot glow, `.btn-primary`'s
+shadow, the body background wash, `.trade-card`/`.chart-card` hover border, the table hover tint) updated to
+match -- confirmed via grep that no old blue-accent literal survives. `.table code`'s light-blue text color
+(`#b9d4ff`) became a light teal (`#8ff0e0`) to match. `--success` (profit green, `#45d68a`) deliberately left
+untouched -- retinting the semantic P&L color wasn't asked for and risks changing what "green = profit" means
+across every page; teal and green sit far enough apart in hue/lightness to stay visually distinct in context.
+
+**The "visually appealing" half, a small addition**: `.metric`/`.panel` cards had no hover state at all
+before this (only `.trade-card`/`.chart-card` did) -- added a border-color transition to teal on hover,
+matching the interactivity those two already had, so the whole app feels consistently alive rather than only
+the trade/chart cards.
+
+`python3.11 -m pytest tests/ -q`: 1478 passed (unchanged), same pre-existing unrelated wall-clock flake.
+`python3.11 -c "import app.main"` imports cleanly. CSS brace balance confirmed (126/126).
+
+**Verified live**: started the real app via uvicorn against a scratch SQLite DB, logged in with a real
+headless browser (Node Playwright/Chromium, same reason as the prior entry -- no Python `playwright`
+package in this sandbox), and confirmed via `getComputedStyle` that `--accent` reads `#2dd4bf` and
+`--accent-2` reads `#10b981`; the rendered screenshot shows the sidebar-brand dot and the active "Dashboard"
+nav link both in teal, matching the new tokens.
+
+**Not verified against a real unblocked CDN** -- same standing sandbox limitation as the entry below
+(Bootstrap's CDN is blocked here, so the screenshot shows correct custom coloring on top of un-styled
+Bootstrap grid markup). Confirm after deploying that the teal accent reads correctly end-to-end against a
+real, unblocked `cdn.jsdelivr.net`.
+
 ### Portal visual refresh -- CSS/typography only, no structural changes (6 Dec 2026, same day)
 
 **Requested**: "Lets mordenise the portal." Asked via `AskUserQuestion` to scope it first, since
