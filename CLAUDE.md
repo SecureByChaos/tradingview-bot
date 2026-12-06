@@ -295,6 +295,61 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Portal visual refresh -- CSS/typography only, no structural changes (6 Dec 2026, same day)
+
+**Requested**: "Lets mordenise the portal." Asked via `AskUserQuestion` to scope it first, since
+"modernize" could mean anything from a typography pass to a full mobile-first rebuild. Surveyed the
+templates before presenting options (confirmed via grep that zero templates carry their own inline
+`<style>` block -- every page's look comes from the one shared `app/static/dashboard.css`, so a
+CSS-only pass can reach every page at once with no per-template risk). User chose **"Visual
+refresh"**: keep every page/layout and the existing Bootstrap 5.3.3 + dark-theme setup as-is, improve
+typography, spacing, card/shadow styling, color accents, and subtle motion -- explicitly not a
+mobile-first pass or a structural redesign.
+
+**Implementation, two files only**: `app/static/dashboard.css` rewritten in full (same selectors, same
+five responsive breakpoints, no rule removed or renamed) with refreshed design tokens -- a blue/violet
+accent pair (`--accent`/`--accent-2`) replacing the old flat blue, two shadow tokens (`--shadow`/
+`--shadow-sm`) replacing ad hoc per-rule shadows, two radius tokens (`--radius`/`--radius-sm`) for
+consistent corner rounding, and a `--font-sans` stack led by Inter. `.metric`/`.panel` cards, `.trade-
+card`, `.chart-card`, buttons, form controls, badges, and the sidebar all picked up the new tokens;
+the active sidebar link gained an inset accent border and a soft gradient wash instead of a flat
+background color; `.btn-primary` gained a two-stop gradient; table header rows and hover states got a
+subtle accent tint. `app/templates/base.html` gained a Google Fonts `<link rel="preconnect">` +
+stylesheet tag for Inter, placed before the existing Bootstrap CDN link -- the only template change
+in this pass.
+
+**Nothing else touched.** No route, no Jinja logic, no JS behavior, no page structure/layout grid --
+confirmed via `git diff --stat` showing only the two files above. `python3.11 -m pytest tests/ -q`:
+1478 passed (same count as before this change), 1 pre-existing unrelated wall-clock flake in
+`tests/test_validated_signal.py` (documented repeatedly elsewhere in this file). `python3.11 -c
+"import app.main"` imports cleanly.
+
+**Verified live**: started the real app via uvicorn against a scratch SQLite DB, logged in over real
+HTTP with a real headless browser (Playwright/Chromium via Node, since this sandbox has no Python
+`playwright` package installed in any of its three Python environments -- confirmed absent under
+`python3`, `python3.11`, and `python3.13`; the pre-installed Node `playwright` package was used
+instead). Confirmed via `getComputedStyle` that every new token actually applies as designed: `
+--accent` reads `#5b8cff`, the body's `font-family` leads with `Inter`, `.sidebar-brand` renders at
+font-weight 700, `.metric`'s border-radius reads `10px` with the two-layer shadow exactly as declared,
+and the active sidebar link's box-shadow shows the inset accent border. Confirmed `/`, `/history`,
+`/settings`, `/autonomous-ai`, `/agentic-ai`, `/reports`, and `/logs` all render 200 with no Jinja
+errors.
+
+**One real, sandbox-only limitation surfaced and is worth restating rather than glossing over**: this
+sandbox's egress proxy blocks both `cdn.jsdelivr.net` (Bootstrap's CSS/JS) and `cdnjs.cloudflare.com`
+(Chart.js) -- confirmed via direct `curl` (`403`/`connect_rejected`, "host is not allowed for this
+session"). The screenshot taken here therefore shows the custom styling (colors, shadows, radius,
+sidebar, typography) correctly applied on top of UN-styled Bootstrap markup -- grid columns don't
+constrain width, so page sections visually overlap. This is the same class of CDN-blocked sandbox
+limitation already documented repeatedly elsewhere in this file for Chart.js specifically; production
+has loaded from both these same CDNs successfully per many already-merged entries, so this is not
+expected to reproduce there.
+
+**Not verified against a real unblocked CDN** -- after deploying, confirm the dashboard renders with
+Bootstrap's own grid/components intact (no overlapping sections) and that the new accent color,
+font, and card styling read correctly end-to-end in a real browser, across both the dark theme's
+existing contrast and on a few representative pages beyond the one screenshotted here.
+
 ### Trade History's Origin filter gets "Autonomous AI Only" / "Agentic AI Only" -- a real UI gap, found by the user hitting it directly (6 Dec 2026)
 
 **Found, not requested outright**: a screenshot of the live `/history` page's Origin dropdown on mobile,
