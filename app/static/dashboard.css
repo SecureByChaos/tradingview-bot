@@ -1,8 +1,8 @@
 :root {
-  --bg: #080c12;
-  --surface: #111a27;
-  --surface-2: #162131;
-  --border: #2a384b;
+  --bg: #0a1211;
+  --surface: #121d1b;
+  --surface-2: #172422;
+  --border: #2b3f3b;
   --text: #edf2f9;
   --muted: #a8b5c8;
   --success: #45d68a;
@@ -38,12 +38,12 @@ a { color: var(--accent); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 2px solid var(--bg); background-clip: padding-box; }
-::-webkit-scrollbar-thumb:hover { background: #3a4a61; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: #3f5652; background-clip: padding-box; }
 
 .app-shell { min-height: 100vh; }
 .sidebar {
   position: fixed; inset: 0 auto 0 0; z-index: 1040; width: var(--sidebar-width);
-  padding: 1rem; overflow-y: auto; background: #0b121c; border-right: 1px solid var(--border);
+  padding: 1rem; overflow-y: auto; background: #0b1715; border-right: 1px solid var(--border);
   box-shadow: 1px 0 0 rgba(255, 255, 255, .02);
   transition: transform .2s ease;
 }
@@ -72,7 +72,7 @@ a { color: var(--accent); }
 .sidebar-overlay { display: none; position: fixed; inset: 0; z-index: 1030; background: rgba(0, 0, 0, .6); backdrop-filter: blur(1px); }
 .mobile-bar {
   display: none; position: sticky; top: 0; z-index: 1020; padding: .65rem 1rem;
-  background: rgba(11, 18, 28, .92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border);
+  background: rgba(11, 23, 21, .92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border);
 }
 .menu-button { width: 42px; height: 38px; padding: 0; display: inline-grid; place-items: center; border-radius: var(--radius-sm); }
 .menu-icon, .menu-icon::before, .menu-icon::after { width: 18px; height: 2px; display: block; background: currentColor; content: ""; border-radius: 2px; }
@@ -123,7 +123,7 @@ a { color: var(--accent); }
   .table-strategies, .table-instruments { min-width: 0; }
 }
 .table thead th {
-  position: sticky; top: 0; z-index: 2; color: var(--muted); background: #141f2e; white-space: nowrap;
+  position: sticky; top: 0; z-index: 2; color: var(--muted); background: #16221f; white-space: nowrap;
   text-transform: uppercase; font-size: .7rem; font-weight: 600; letter-spacing: .05em;
   border-bottom: 1px solid var(--border);
 }
