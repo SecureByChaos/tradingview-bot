@@ -295,6 +295,39 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Background re-tinted from blue-charcoal to teal-charcoal, matching the already-shipped teal accent (6 Dec 2026, same day)
+
+**Requested**, directly after the sidebar-icon entry below shipped: "I dont like the background color of the
+application. Suggest something better." The background/surface/border tokens were still on the original
+blue-navy hue family from before the 6 Dec teal-accent change (below) -- the accent, cards, and chart tints had
+all moved to teal/emerald, but the page's own base canvas hadn't followed, so the two were visually mismatched.
+Asked via `AskUserQuestion` for a concrete direction rather than guessing at "something better" -- user chose
+**teal-tinted charcoal**: keep the same dark depth/contrast, shift the hue to match the accent family already in
+use, over three other options (neutral graphite, a lighter/softer dark, deep plum/obsidian).
+
+**Implementation, `app/static/dashboard.css` only**: the four base-canvas tokens re-tinted from the old blue-navy
+family to teal-charcoal, each keeping its original lightness so contrast/readability are unaffected -- `--bg`
+(`#080c12` -> `#0a1211`), `--surface` (`#111a27` -> `#121d1b`), `--surface-2` (`#162131` -> `#172422`), `--border`
+(`#2a384b` -> `#2b3f3b`). Four hardcoded literals that don't reference those tokens were updated to match by hand
+(confirmed via grep that no old literal survives): the scrollbar-thumb hover color (`#3a4a61` -> `#3f5652`), the
+sidebar's own background (`#0b121c` -> `#0b1715`), the mobile top-bar's background rgba
+(`rgba(11, 18, 28, .92)` -> `rgba(11, 23, 21, .92)`), and the table header row background (`#141f2e` -> `#16221f`).
+
+`python3.11 -m pytest tests/ -q`: 1478 passed (unchanged), same pre-existing unrelated wall-clock flake.
+CSS brace balance confirmed (129/129).
+
+**Verified live**: started the real app via uvicorn, logged in with a real headless browser (Node Playwright/
+Chromium, same reason as every other entry in this file -- no Python `playwright` package in this sandbox), and
+confirmed via `getComputedStyle` that `--bg` reads `#0a1211`, `--surface` reads `#121d1b`, `--border` reads
+`#2b3f3b`, and the rendered `<body>` background reads `rgb(10, 18, 17)` -- matching the new tokens exactly. The
+screenshot shows the whole canvas reading as one cohesive teal-charcoal family rather than the old blue-black,
+with the accent, cards, and background all visually related for the first time.
+
+**Not verified against a real unblocked CDN** -- same standing sandbox limitation as every entry below
+(Bootstrap's CDN is blocked here). Confirm after deploying that the new background reads correctly end-to-end
+against a real, unblocked `cdn.jsdelivr.net`, and that it doesn't wash out contrast against the teal accent on a
+lower-brightness display -- this sandbox's screenshot is one reference monitor, not a guarantee across devices.
+
 ### Sidebar menu gets icons + a pill-shaped active state -- clarified the color change is already app-wide (6 Dec 2026, same day)
 
 **Requested**: "I want changes across the application not just login. Change the color scheme of the entire
