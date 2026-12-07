@@ -402,6 +402,7 @@ from app.option_chain_store import OptionChainSnapshot, recent_snapshots
 from app.platform import get_index_live_figures, get_or_create_settings, list_index_configs, log_event, today_ist
 from app.premium_model import days_to_expiry, symmetric_premium_percent
 from app.signal_validation import check_market_hours
+from app.telegram_service import TelegramService
 from app.time_utils import parse_hhmm, to_ist, utc_now
 
 logger = logging.getLogger(__name__)
@@ -1854,6 +1855,7 @@ def open_agentic_trade(
         "[AGENTIC_AI] opened %s for %s (%s lot(s)%s)",
         signal.value, index.symbol, lots, ", forced minimum" if forced_minimum_lot else "",
     )
+    TelegramService().send(db, f"Trade Opened\n[{strategy_name}] {signal.value}\nEntry: {trade.entry_price}")
     return trade
 
 

@@ -167,7 +167,10 @@ class V7Manager:
             f"[V7] {signal.value} opened @ strike {trade.strike}",
             payload={"trade_id": trade.trade_id, "entry_time_ist": format_ist(trade.entry_time)},
         )
-        self.telegram.send(db, f"Trade Opened\n[V7] {signal.value}\nEntry: {trade.entry_price}")
+        # No Telegram push here -- V7 is webhook-driven and TradingView's
+        # webhook alert has been disabled since 28 Nov 2026, so this path is
+        # currently inactive; see multi_strategy.py's _TELEGRAM_NOTIFY_
+        # ORIGINS for the strategies that are actually notified today.
         logger.debug(
             "[V7] Entry Premium=%.2f Highest Premium=%.2f Lowest Premium=%.2f Trailing Active=%s Current Trailing SL=%.2f",
             trade.entry_price,
@@ -384,11 +387,13 @@ class V7Manager:
             f"[V7] {trade.option_type} {trade.strike} trade closed: {reason.value}",
             payload={"trade_id": trade.trade_id, "pnl_percent": trade.pnl_percent, "exit_time_ist": format_ist(trade.exit_time), "origin": trade.origin},
         )
-        # AI_ALT_* trades are evaluation-only side-by-side comparisons -- no
-        # Telegram noise and no further AI review of their own exits.
+        # No Telegram push -- V7 is webhook-driven and currently inactive
+        # (TradingView's webhook alert has been disabled since 28 Nov 2026);
+        # see multi_strategy.py's _TELEGRAM_NOTIFY_ORIGINS for the strategies
+        # actually notified today. AI_ALT_* trades are also evaluation-only
+        # side-by-side comparisons and must never be notified either way.
         if trade.origin != "SIGNAL":
             return
-        self.telegram.send(db, f"Trade Closed\n[V7] {trade.option_type} {reason.value}\nP&L: {trade.pnl_percent:.2f}%")
         # Exit shadow review removed: no real market/indicator context at exit
         # time and no effect on trading logic -- see multi_strategy.py for the
         # same change and rationale.

@@ -101,8 +101,11 @@ class FakeOptionFinder:
 
 
 class FakeTelegram:
-    def send(self, *_args, **_kwargs) -> None:
-        raise AssertionError("Agentic AI trades must never notify Telegram")
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def send(self, _db, message: str) -> None:
+        self.messages.append(message)
 
 
 def _make_trade_manager(smartapi=None) -> MultiStrategyTradeManager:
@@ -1137,6 +1140,10 @@ def test_check_agentic_exits_closes_on_model_exit_decision(monkeypatch):
     db.refresh(trade)
     assert trade.status == TradeStatus.CLOSED
     assert trade.exit_reason == ExitReason.AI_DISCRETION_EXIT.value
+    # Agentic AI is one of the two currently-active strategies (7 Dec 2026)
+    # -- closing a trade now pushes a real Telegram "Trade Closed" message.
+    assert len(trade_manager.telegram.messages) == 1
+    assert "Trade Closed" in trade_manager.telegram.messages[0]
 
 
 def test_check_agentic_exits_leaves_trade_open_on_hold(monkeypatch):
