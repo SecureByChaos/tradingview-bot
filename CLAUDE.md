@@ -295,6 +295,68 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Dashboard charts no longer flash/redraw on every 10s poll -- Chart.js instances and canvas DOM nodes are now updated in place, not destroyed and recreated (7 Dec 2026)
+
+**Requested**: "Chart ui is refreshing it should rather continues without seeing refresh." Traced to
+`live_dashboard.html`'s `renderPriceCharts()` and `renderTrades()`: both rebuilt their whole container's
+`innerHTML` and called `.destroy()` + `new Chart(...)` on every single `/api/live-dashboard` poll (every
+10 seconds), regardless of whether anything in the payload had actually changed -- Chart.js clearing and
+redrawing a canvas from scratch (axes, grid lines, legend layout all recomputed) is visually a flash/flicker,
+and this happened every 10s for as long as the dashboard tab stayed open.
+
+**Fixed by tracking what's already rendered and only tearing down the DOM/canvas when the SHAPE of what's
+shown actually changes, not on every poll regardless.**
+
+- **`renderPriceCharts`**: new `priceChartSymbolsRendered`/`priceChartHasDataMap` remember which index symbols
+  are on the page and whether each one had bars yet at the last full render. If the next poll's symbol set and
+  hasData flags match exactly (the overwhelmingly common case -- the enabled-index list doesn't change at
+  runtime, and whether an index has today's bars yet flips at most once a day), the poll now only replaces the
+  conditions text (`#chart-conditions-{symbol}`, a plain text swap, not a canvas operation) and rebuilds each
+  chart's `datasets` array (line + marker points) before calling `chart.update('none')` -- Chart.js's own
+  no-animation redraw of existing axes/canvas, not a teardown. The full destroy-and-rebuild path (`.destroy()`
+  on every chart, `container.innerHTML` replaced, `new Chart(...)` for each card) still runs whenever the
+  symbol set or hasData state genuinely changes (first load, a fresh deploy, bars starting to accumulate for
+  the first time that morning).
+- **`renderTrades`**: new `tradeIdsRendered` tracks the set of open trade_ids on the page. If the next poll's
+  trade_id set matches exactly (a position stays open for minutes to hours, so this is the common case too),
+  the poll only patches the three figures that can actually move -- current premium, live P&L (text + the
+  profit/loss CSS class), peak MFE -- by element id, and updates each sparkline's `chart.data`/`borderColor`
+  before calling `chart.update('none')`, rather than destroying and recreating every trade card and its
+  sparkline chart. The full rebuild still runs whenever a trade actually opens or closes (the id set changes).
+
+Both helper functions (`priceLineDataset`/`priceMarkerDatasets`/`createPriceChart`/`priceChartCardHtml` and
+`tradeMfeHtml`/`tradeCardHtml`/`createTradeChart`) were extracted from what used to be one inline
+`.map()`/`.forEach()` pair in each render function, specifically so the same dataset-building logic can be
+called from both the full-rebuild path and the in-place-update path without duplicating it.
+
+`python3.11 -m pytest tests/ -q`: 1479 passed, no flake this run. No Python changed -- confirmed via
+`git diff --stat` showing only `app/templates/live_dashboard.html`. The inline `<script>` block was extracted
+and syntax-checked with `node --check` after every edit (caught one stray `#` where a `//` comment should have
+been, from a copy-paste slip while writing the new comment block -- fixed before this shipped).
+
+**Verified live against the real Chart.js, not just the HTML skeleton**: this sandbox's egress proxy blocks
+`cdnjs.cloudflare.com` (the same standing limitation documented repeatedly elsewhere in this file), so a plain
+screenshot can't exercise real Chart.js instances here -- worked around by `npm install chart.js@4.4.1`
+(package registries are reachable) and using Playwright's `page.route()` to serve that local UMD bundle in
+place of the blocked CDN URL, so the real Chart.js library actually ran in the test browser. Seeded a scratch
+SQLite DB with one enabled index (Nifty, 30 minutes of real `ONE_MINUTE` candles) and one open `AUTONOMOUS_AI`
+trade with tick history, started the real app via uvicorn, logged in over real HTTP, and: (1) tagged the live
+price-chart canvas, trade-chart canvas, and both Chart.js instance objects with a marker property/attribute
+right after first render; (2) waited through one full natural 10-second poll with the underlying data
+unchanged, and confirmed all four markers survived -- the canvas DOM nodes and Chart.js instances were the
+exact same objects, never destroyed; (3) then updated the open trade's `current_premium`/`pnl_percent` and
+appended a new tick directly in the DB, waited through the next poll, and confirmed the markers STILL survived
+(no teardown) while the on-page "Current"/"Live P&L" text and the sparkline's own data array correctly picked
+up the new values -- proving the in-place update path both eliminates the flash and still refreshes real data
+correctly, not just "never updates." Separately confirmed closing the trade (membership genuinely changing)
+still makes it disappear from the Active Trades grid via the untouched full-rebuild path.
+
+**Not verified against a real unblocked CDN** -- same standing sandbox limitation as every other entry in this
+file (Bootstrap and Chart.js's real CDN are both blocked here). The local-bundle substitution used for this
+verification is believed equivalent to the real `cdnjs.cloudflare.com` copy at the same pinned version
+(4.4.1), but confirm after deploying that the live dashboard's charts genuinely stop flashing on the real,
+unblocked CDN build over a full real trading session, not just a two-poll synthetic test.
+
 ### Background re-tinted from blue-charcoal to teal-charcoal, matching the already-shipped teal accent (6 Dec 2026, same day)
 
 **Requested**, directly after the sidebar-icon entry below shipped: "I dont like the background color of the
