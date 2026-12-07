@@ -353,6 +353,28 @@ and nothing schedules it. What exists:
     directional signal would, and for the real limitation that this
     sandbox cannot verify any of the three feed URLs are actually
     reachable.
+
+  - Known-trap awareness (app.ai.trap_registry, 7 Dec 2026), built after
+    three same-strike Bank Nifty BUY_PE trades in one 2-hour window --
+    two scratched almost immediately (MFE near zero, MAE -6.8% to -8.2%)
+    while the live dashboard read ADX ~21/"Marginal" and efficiency ratio
+    0.06/"Choppy" for the same index, and every one of the three
+    decisions' own reasoning named weak ADX/mixed efficiency as a caveat
+    and traded anyway. Discussed with the user before building (scope:
+    Agentic AI only for now, not AI Origination/Autonomous AI too;
+    enforcement: prompt-only plus logging first, not a hard gate, since
+    this origin has no decision history to backtest one against yet).
+    _build_technical_prompt now carries a caution block for the two
+    direction-agnostic known traps (CHOP_WEAK_TREND, TREND_ALREADY_
+    MATURE); _build_orchestrator_prompt carries today's own same-
+    direction consecutive-loss streak for BOTH candidate directions
+    (SAME_DIRECTION_REPEAT_LOSS), since the Orchestrator is the one that
+    picks direction. Every decision that reaches a real directional lean
+    is persisted via app.ai.agentic_log (a new AgenticAILog table,
+    mirroring app.ai.autonomous_log) specifically so a future hard gate
+    can be properly backtested against this origin's own real history,
+    the same evidentiary bar every other gate in this project has been
+    held to before shipping as a block.
 """
 
 from __future__ import annotations
@@ -369,10 +391,12 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.agentic_log import record_entry_decision as record_agentic_decision
 from app.ai.client import AIClient
 from app.ai.json_utils import extract_json_object
 from app.ai.news import classify_severe_event, fetch_market_headlines, format_headlines_for_prompt
 from app.ai.premarket import get_todays_premarket_briefing_text
+from app.ai.trap_registry import TrapContext, build_trap_caution_block, check_same_direction_repeat_loss, evaluate_traps
 from app.db_models import (
     AgenticAISettings,
     AIReport,
@@ -1206,6 +1230,14 @@ class _TechnicalFeatures:
     vwap: Optional[float]
     vwap_relation: str  # ABOVE_VWAP / BELOW_VWAP / AT_VWAP / UNKNOWN
     flow: Optional[_FlowReading]
+    # 7 Dec 2026 -- read straight off the same build_market_context()
+    # result this function already computes every cycle (zero new
+    # computation, same pattern chop_efficiency_ratio itself was added
+    # under on 22 Nov 2026). Feeds app.ai.trap_registry's TREND_ALREADY_
+    # MATURE check; not shown directly in any prompt on their own, only
+    # via that check's own caution text.
+    trend_duration_pct_of_session: Optional[float] = None
+    move_extent_atr: Optional[float] = None
 
 
 def _trend_regime_label(fast_ema: Optional[float], slow_ema: Optional[float]) -> str:
@@ -1323,6 +1355,8 @@ def _compute_technical_features(
         vwap=vwap,
         vwap_relation=_vwap_relation(spot, vwap),
         flow=flow,
+        trend_duration_pct_of_session=context.trend_duration_pct_of_session,
+        move_extent_atr=context.move_extent_atr,
     )
 
 
@@ -1383,8 +1417,24 @@ Respond with a single valid JSON object only, with no markdown fences or extra t
 {"lean": "BULLISH" | "BEARISH" | "NEUTRAL", "confidence": 0.0-1.0, "reasoning": "A few direct sentences citing exactly which readings drove this"}"""
 
 
+def _direction_agnostic_trap_context(features: _TechnicalFeatures) -> TrapContext:
+    """The two app.ai.trap_registry checks that don't depend on which
+    direction is ultimately chosen (CHOP_WEAK_TREND, TREND_ALREADY_
+    MATURE) -- same_direction_consecutive_losses is deliberately left
+    None here, since that one IS direction-specific and is evaluated
+    separately, once per candidate direction, for the Orchestrator's own
+    prompt (see check_agentic_entry)."""
+    return TrapContext(
+        adx=features.adx,
+        chop_efficiency_ratio=features.chop_efficiency_ratio,
+        trend_duration_pct_of_session=features.trend_duration_pct_of_session,
+        move_extent_atr=features.move_extent_atr,
+    )
+
+
 def _build_technical_prompt(index_display_name: str, features: _TechnicalFeatures) -> str:
     flow = features.flow
+    trap_caution = build_trap_caution_block(evaluate_traps(_direction_agnostic_trap_context(features)))
     return (
         f"Index: {index_display_name}\n"
         f"EMA9/EMA21 regime: {features.trend_regime}"
@@ -1409,7 +1459,8 @@ def _build_technical_prompt(index_display_name: str, features: _TechnicalFeature
         f"Put OI trend near spot: "
         + (f"{flow.put_oi_delta_percent:+.1f}%" if flow and flow.put_oi_delta_percent is not None else "unavailable")
         + "\n"
-        "\nApply the evaluation rules above and respond with your lean."
+        + (f"\n{trap_caution}\n" if trap_caution else "")
+        + "\nApply the evaluation rules above and respond with your lean."
     )
 
 
@@ -1639,6 +1690,40 @@ def _has_open_agentic_trade(db: Session, index_symbol: str) -> bool:
     )
 
 
+def _same_direction_consecutive_losses(db: Session, index_symbol: str, action: str) -> int:
+    """How many of TODAY's same-direction (index+action) AGENTIC_AI trades
+    lost in a row, most recent first -- same shape as app.ai.originator's
+    own _same_direction_consecutive_losses (CLAUDE.md, 17 Aug 2026),
+    duplicated per this module's established "deliberately independent"
+    convention rather than imported across modules.
+
+    Walks CLOSED trades newest-to-oldest and stops at the first non-loss
+    (WIN or BREAKEVEN) or once trades from before today are reached -- a
+    single win anywhere in the streak resets it to 0. OPEN trades are
+    excluded entirely: no resolved outcome yet, so they can neither extend
+    nor break a streak."""
+    today = to_ist(utc_now()).date()
+    rows = db.scalars(
+        select(StrategyTrade)
+        .where(
+            StrategyTrade.origin == AGENTIC_AI_ORIGIN,
+            StrategyTrade.index_symbol == index_symbol,
+            StrategyTrade.signal == action,
+            StrategyTrade.status == TradeStatus.CLOSED,
+        )
+        .order_by(StrategyTrade.entry_time.desc())
+    )
+    streak = 0
+    for trade in rows:
+        entry_ist = to_ist(trade.entry_time)
+        if entry_ist is None or entry_ist.date() != today:
+            break  # newest-first order -- once we're out of today, nothing older matters
+        if trade.result != TradeResult.LOSS:
+            break
+        streak += 1
+    return streak
+
+
 def _peak_pnl_percent(trade: StrategyTrade) -> float:
     """The best unrealized gain this position has reached so far, from
     trade.highest_price -- already tracked for every open trade regardless
@@ -1670,12 +1755,41 @@ def _format_verdict(label: str, verdict: Optional[_AgentVerdict]) -> str:
     return f"{label}: {verdict.lean}{confidence_text}{reasoning_text}"
 
 
+def _same_direction_trap_caution(ce_losses: Optional[int], pe_losses: Optional[int]) -> str:
+    """Renders app.ai.trap_registry's SAME_DIRECTION_REPEAT_LOSS check for
+    BOTH candidate directions -- the Orchestrator hasn't picked one yet,
+    so it needs to see whichever streak(s) have actually cleared the
+    floor before deciding, not just the one it ends up choosing. Reuses
+    the registry's own floor/trigger logic (via check_same_direction_
+    repeat_loss) but renders its own direction-naming text here, since
+    the registry's generic wording ("this exact direction") only makes
+    sense once a direction has actually been picked. A None streak
+    (not yet computed, or a lookup failure) is always treated as "not
+    triggered" -- never defaulted to 0."""
+    lines = []
+    for label, losses in (("BUY_CE", ce_losses), ("BUY_PE", pe_losses)):
+        if losses is None:
+            continue
+        signal = check_same_direction_repeat_loss(TrapContext(same_direction_consecutive_losses=losses))
+        if not signal.triggered:
+            continue
+        lines.append(
+            f"KNOWN TRAP -- SAME_DIRECTION_REPEAT_LOSS ({label}): {label} on this index has already lost "
+            f"{losses} times in a row today. Still possible to be right on a later attempt, but trading "
+            f"it again needs a concrete reason this attempt differs from the ones that already failed -- "
+            f"this exact pattern has produced correlated losses elsewhere in this project."
+        )
+    return "\n\n".join(lines)
+
+
 def _build_orchestrator_prompt(
     index_display_name: str,
     figures: dict[str, Any],
     technical_verdict: Optional[_AgentVerdict],
     news_verdict: Optional[_AgentVerdict],
     headlines_text: str = "",
+    same_direction_ce_losses: Optional[int] = None,
+    same_direction_pe_losses: Optional[int] = None,
 ) -> str:
     price = figures.get("price")
     change_abs = figures.get("change_abs")
@@ -1698,6 +1812,9 @@ def _build_orchestrator_prompt(
     )
     if headlines_text:
         base += f"\nRaw recent headlines, for your own context (most recent first):\n{headlines_text}\n"
+    trap_caution = _same_direction_trap_caution(same_direction_ce_losses, same_direction_pe_losses)
+    if trap_caution:
+        base += f"\n{trap_caution}\n"
     return base + "\nApply the evaluation rules above and respond with your decision."
 
 
@@ -1927,6 +2044,31 @@ def _flow_gate_blocks(action: str, spot: float, features: Optional[_TechnicalFea
     return False, ""
 
 
+def _agentic_trap_signals(
+    technical_features: Optional[_TechnicalFeatures],
+    action: Optional[str],
+    ce_streak: Optional[int],
+    pe_streak: Optional[int],
+) -> list:
+    """The full app.ai.trap_registry evaluation for one decision, combining
+    the two direction-agnostic checks (from technical_features, when
+    available) with SAME_DIRECTION_REPEAT_LOSS evaluated against whichever
+    direction this decision actually picked. action=None (an orchestrator
+    call failure/parse error/NONE decline, before or without a direction
+    being chosen) evaluates the same-direction check against neither
+    streak -- never defaulted to either one."""
+    base = _direction_agnostic_trap_context(technical_features) if technical_features is not None else TrapContext()
+    streak = ce_streak if action == "BUY_CE" else pe_streak if action == "BUY_PE" else None
+    ctx = TrapContext(
+        adx=base.adx,
+        chop_efficiency_ratio=base.chop_efficiency_ratio,
+        trend_duration_pct_of_session=base.trend_duration_pct_of_session,
+        move_extent_atr=base.move_extent_atr,
+        same_direction_consecutive_losses=streak,
+    )
+    return evaluate_traps(ctx)
+
+
 def check_agentic_entry(
     db: Session,
     index: IndexConfig,
@@ -1981,21 +2123,45 @@ def check_agentic_entry(
         )
         return None
 
+    # 7 Dec 2026 -- today's own same-direction consecutive-loss streak for
+    # EACH candidate direction, computed once per cycle per index (two
+    # cheap indexed queries, same cost class as everything else this
+    # function already does). Shown to the Orchestrator before it picks a
+    # direction (see app.ai.trap_registry's SAME_DIRECTION_REPEAT_LOSS),
+    # and persisted below regardless of which direction (if any) gets
+    # chosen, so a future backtest can read both numbers either way.
+    ce_streak = _same_direction_consecutive_losses(db, index.symbol, "BUY_CE")
+    pe_streak = _same_direction_consecutive_losses(db, index.symbol, "BUY_PE")
+    news_lean = news_verdict.lean if news_verdict else "NEUTRAL"
+
     user_prompt = _build_orchestrator_prompt(
         index.display_name or index.symbol, figures, technical_verdict, news_verdict, headlines_text,
+        same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak,
     )
     raw = _call_openai_live(settings, SYSTEM_PROMPT_ORCHESTRATOR, user_prompt)
     if raw.error:
         logger.error("[AGENTIC_AI] %s orchestrator call FAILED: %s", index.symbol, raw.error)
         log_event(db, "AGENTIC_AI", f"[{index.symbol}] orchestrator call failed: {raw.error}", level="ERROR")
+        record_agentic_decision(
+            db, index_symbol=index.symbol, raw_decision="ERROR", block_reason="ORCHESTRATOR_ERROR",
+            reasoning=raw.error, technical_lean=technical_verdict.lean, news_lean=news_lean,
+            features=technical_features, same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak,
+            trap_signals=_agentic_trap_signals(technical_features, None, ce_streak, pe_streak),
+        )
         return None
     parsed = _parse_entry_response(raw.content)
     if parsed.action == "ERROR":
         logger.error("[AGENTIC_AI] %s orchestrator response unparseable: %s", index.symbol, parsed.reasoning)
+        record_agentic_decision(
+            db, index_symbol=index.symbol, raw_decision="ERROR", block_reason="PARSE_ERROR",
+            reasoning=parsed.reasoning, technical_lean=technical_verdict.lean, news_lean=news_lean,
+            features=technical_features, same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak,
+            trap_signals=_agentic_trap_signals(technical_features, None, ce_streak, pe_streak),
+        )
         return None
     logger.info(
         "[AGENTIC_AI] %s -> %s (technical=%s, news=%s)",
-        index.symbol, parsed.action, technical_verdict.lean, news_verdict.lean if news_verdict else "NEUTRAL",
+        index.symbol, parsed.action, technical_verdict.lean, news_lean,
     )
     if parsed.action == "NONE":
         log_event(
@@ -2003,10 +2169,18 @@ def check_agentic_entry(
             payload={
                 "confidence": parsed.confidence,
                 "technical_lean": technical_verdict.lean,
-                "news_lean": news_verdict.lean if news_verdict else "NEUTRAL",
+                "news_lean": news_lean,
             },
         )
+        record_agentic_decision(
+            db, index_symbol=index.symbol, raw_decision="NONE", confidence=parsed.confidence,
+            reasoning=parsed.reasoning, technical_lean=technical_verdict.lean, news_lean=news_lean,
+            features=technical_features, same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak,
+            trap_signals=_agentic_trap_signals(technical_features, None, ce_streak, pe_streak),
+        )
         return None
+
+    trap_signals = _agentic_trap_signals(technical_features, parsed.action, ce_streak, pe_streak)
 
     if settings.flow_confirmation_enabled:
         blocked, reason = _flow_gate_blocks(parsed.action, figures["price"], technical_features)
@@ -2017,12 +2191,26 @@ def check_agentic_entry(
                 level="WARNING",
                 payload={"action": parsed.action, "confidence": parsed.confidence, "orchestrator_reasoning": parsed.reasoning},
             )
+            record_agentic_decision(
+                db, index_symbol=index.symbol, raw_decision=parsed.action, block_reason="FLOW_GATE",
+                confidence=parsed.confidence, reasoning=parsed.reasoning, technical_lean=technical_verdict.lean,
+                news_lean=news_lean, features=technical_features, same_direction_ce_losses=ce_streak,
+                same_direction_pe_losses=pe_streak, trap_signals=trap_signals,
+            )
             return None
 
-    return open_agentic_trade(
+    trade = open_agentic_trade(
         db, index, parsed.action, parsed.reasoning, settings, smartapi, option_finder,
         confidence=parsed.confidence,
     )
+    record_agentic_decision(
+        db, index_symbol=index.symbol, raw_decision=parsed.action,
+        block_reason=None if trade is not None else "EXECUTION_FAILED",
+        confidence=parsed.confidence, reasoning=parsed.reasoning, trade=trade,
+        technical_lean=technical_verdict.lean, news_lean=news_lean, features=technical_features,
+        same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak, trap_signals=trap_signals,
+    )
+    return trade
 
 
 def check_agentic_exits(

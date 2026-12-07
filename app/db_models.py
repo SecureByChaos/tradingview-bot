@@ -947,6 +947,85 @@ class AutonomousAILog(Base):
     )
 
 
+class AgenticAILog(Base):
+    """One row per Agentic AI entry-decision cycle (the Orchestrator's own
+    decision) -- mirrors AutonomousAILog's shape and reason for existing
+    directly above. PURE INSTRUMENTATION: nothing here influences a
+    decision, a trade, or a gate.
+
+    Built 7 Dec 2026 alongside app.ai.trap_registry specifically so a
+    known-trap check (CHOP_WEAK_TREND, TREND_ALREADY_MATURE,
+    SAME_DIRECTION_REPEAT_LOSS -- see that module) can eventually be
+    properly backtested for this origin the way AI Origination's and
+    Autonomous AI's own gates already were, something this origin had no
+    way to do before this table existed. Only decisions where a real
+    directional lean was reached are logged (a genuine model NONE, a
+    provider/parse error, a Flow-Confirmation-Gate block, or an opened
+    trade) -- same "no direction was ever considered" exclusion
+    AutonomousAILog already applies to its own position-already-open and
+    insufficient-data skips.
+    """
+
+    __tablename__ = "agentic_ai_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    index_name: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    # The Orchestrator's own raw decision -- BUY_CE / BUY_PE / NONE / ERROR
+    # -- never a post-gate outcome, so "what did the model actually want
+    # to do" is never contaminated by what the Flow Confirmation Gate did
+    # about it afterward. block_reason records that separately.
+    raw_decision: Mapped[str] = mapped_column(String(24), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # ORCHESTRATOR_ERROR / PARSE_ERROR / FLOW_GATE, or null when raw_
+    # decision above is exactly what happened.
+    block_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)
+
+    # Null unless this decision actually opened a trade.
+    trade_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    # The two sub-agents' own leans this cycle (app.ai.agentic._AgentVerdict).
+    technical_lean: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    news_lean: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+    # Feature snapshot -- app.ai.agentic._TechnicalFeatures, computed fresh
+    # each cycle for this index.
+    adx: Mapped[float | None] = mapped_column(Float, nullable=True)
+    chop_efficiency_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
+    trend_regime: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    vwap_relation: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    trend_duration_pct_of_session: Mapped[float | None] = mapped_column(Float, nullable=True)
+    move_extent_atr: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # Today's own same-direction consecutive-loss streak for EACH
+    # direction on this index, regardless of which one (if any) this
+    # decision ultimately picked -- kept as two explicit numbers rather
+    # than folded into the generic trap text below, since they're worth
+    # a direct query on their own.
+    same_direction_ce_losses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    same_direction_pe_losses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Comma-joined names of every app.ai.trap_registry check that fired
+    # this cycle (e.g. "CHOP_WEAK_TREND,SAME_DIRECTION_REPEAT_LOSS");
+    # null means none did. traps_detail carries every check's own detail
+    # string, triggered or not, for audit -- a new trap added to the
+    # registry needs no schema change here, since both columns are plain
+    # text.
+    traps_triggered: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    traps_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("idx_agentic_ai_logs_index_timestamp", "index_name", "timestamp"),
+    )
+
+
 class TradeRecord(Base):
     __tablename__ = "trades"
 

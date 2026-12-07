@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 import app.ai.agentic as agentic_module
@@ -32,7 +32,7 @@ from app.ai.agentic import (
     open_agentic_trade,
     run_agentic_entry_exit_checks,
 )
-from app.db_models import AgenticAISettings, Base, IndexConfig, StrategyTrade, TradeResult, TradeStatus
+from app.db_models import AgenticAILog, AgenticAISettings, Base, IndexConfig, StrategyTrade, TradeResult, TradeStatus
 from app.models import ExitReason, OptionContract
 from app.multi_strategy import MultiStrategyTradeManager
 from app.time_utils import IST, to_ist, utc_now
@@ -1439,3 +1439,222 @@ def test_run_checks_opens_a_trade_through_the_full_three_agent_pipeline(monkeypa
     assert trade is not None
     assert trade.ai_action == "BUY_CE"
     assert trade.signal == "BUY_CE"
+
+
+# ---------------------------------------------------------------------------
+# Known-trap awareness (app.ai.trap_registry, 7 Dec 2026) -- prompt content
+# and decision logging, built after three same-strike Bank Nifty BUY_PE
+# trades in one window, two scratched almost immediately while the
+# dashboard read weak ADX/choppy for that index. See CLAUDE.md's 7 Dec
+# 2026 entry and app.ai.trap_registry's own module docstring.
+# ---------------------------------------------------------------------------
+
+
+def test_build_technical_prompt_includes_chop_weak_trend_caution_when_both_are_bad():
+    features = _make_features(adx=15.0, chop_efficiency_ratio=0.1, chop_label="CHOPPY")
+    prompt = _build_technical_prompt("Bank Nifty", features)
+    assert "KNOWN TRAP -- CHOP_WEAK_TREND" in prompt
+
+
+def test_build_technical_prompt_omits_chop_weak_trend_caution_when_clean():
+    features = _make_features(adx=27.0, chop_efficiency_ratio=0.55, chop_label="CLEAN")
+    prompt = _build_technical_prompt("Bank Nifty", features)
+    assert "KNOWN TRAP" not in prompt
+
+
+def test_build_technical_prompt_includes_trend_already_mature_caution():
+    features = _make_features(trend_duration_pct_of_session=95.0, move_extent_atr=1.0)
+    prompt = _build_technical_prompt("Bank Nifty", features)
+    assert "KNOWN TRAP -- TREND_ALREADY_MATURE" in prompt
+
+
+def test_build_technical_prompt_omits_trend_already_mature_caution_when_young():
+    features = _make_features(trend_duration_pct_of_session=20.0, move_extent_atr=1.0)
+    prompt = _build_technical_prompt("Bank Nifty", features)
+    assert "TREND_ALREADY_MATURE" not in prompt
+
+
+def test_build_orchestrator_prompt_shows_same_direction_caution_for_the_losing_streak_only():
+    figures = {"price": 100.0, "change_abs": 1.0, "change_percent": 1.0, "day_low": 95, "day_high": 105}
+    prompt = _build_orchestrator_prompt(
+        "Bank Nifty", figures, _AgentVerdict("BEARISH", 0.6, "weak ADX"), None,
+        same_direction_ce_losses=0, same_direction_pe_losses=2,
+    )
+    assert "KNOWN TRAP -- SAME_DIRECTION_REPEAT_LOSS (BUY_PE)" in prompt
+    assert "SAME_DIRECTION_REPEAT_LOSS (BUY_CE)" not in prompt
+
+
+def test_build_orchestrator_prompt_omits_same_direction_caution_below_floor():
+    figures = {"price": 100.0, "change_abs": 1.0, "change_percent": 1.0, "day_low": 95, "day_high": 105}
+    prompt = _build_orchestrator_prompt(
+        "Bank Nifty", figures, _AgentVerdict("BEARISH", 0.6, "weak ADX"), None,
+        same_direction_ce_losses=0, same_direction_pe_losses=1,
+    )
+    assert "KNOWN TRAP" not in prompt
+
+
+def test_build_orchestrator_prompt_omits_same_direction_caution_when_streaks_not_provided():
+    figures = {"price": 100.0, "change_abs": 1.0, "change_percent": 1.0, "day_low": 95, "day_high": 105}
+    prompt = _build_orchestrator_prompt("Bank Nifty", figures, _AgentVerdict("BEARISH", 0.6, "weak ADX"), None)
+    assert "KNOWN TRAP" not in prompt
+
+
+def _seed_closed_agentic_trade(db, index_symbol, signal, result, strike=63800):
+    trade = StrategyTrade(
+        trade_id=f"t-{signal}-{result}-{strike}-{utc_now().timestamp()}",
+        strategy_name="Agentic AI - Bank Nifty", signal=signal, index_symbol=index_symbol,
+        option_type="PE" if signal == "BUY_PE" else "CE", tradingsymbol="X", symboltoken="1",
+        strike=strike, expiry="10DEC2026", quantity=35, entry_price=951.9, current_premium=904.85,
+        target=1100.0, stoploss=800.0, entry_time=utc_now(), origin="AGENTIC_AI",
+        status=TradeStatus.CLOSED, result=result, pnl_percent=-4.94 if result == TradeResult.LOSS else 0.97,
+        sl_mode="FIXED",
+    )
+    db.add(trade)
+    db.commit()
+    return trade
+
+
+def test_check_agentic_entry_threads_same_direction_streaks_into_the_orchestrator_prompt(monkeypatch):
+    monkeypatch.setattr(agentic_module, "symmetric_premium_percent", _identity_rescale)
+    db = _make_db()
+    index = _make_index(symbol="BANKNIFTY")
+    _seed_closed_agentic_trade(db, "BANKNIFTY", "BUY_PE", TradeResult.LOSS)
+    _seed_closed_agentic_trade(db, "BANKNIFTY", "BUY_PE", TradeResult.LOSS)
+    captured = {}
+
+    def _capture(settings, system_prompt, user_prompt):
+        captured["user_prompt"] = user_prompt
+        return agentic_module._LiveCallResult('{"decision":"NONE","confidence":0.3,"reasoning":"unclear"}', None)
+
+    monkeypatch.setattr(agentic_module, "_call_openai_live", _capture)
+    check_agentic_entry(
+        db, index, _ist_now(), _make_settings(), FakeSmartAPI(), FakeOptionFinder(None), {"BANKNIFTY": {"price": 100.0}},
+        technical_verdict=_AgentVerdict("BEARISH", 0.6, "weak ADX"),
+    )
+    assert "KNOWN TRAP -- SAME_DIRECTION_REPEAT_LOSS (BUY_PE)" in captured["user_prompt"]
+    assert "already lost 2 times in a row today" in captured["user_prompt"]
+
+
+def test_check_agentic_entry_does_not_log_on_position_already_open(monkeypatch):
+    monkeypatch.setattr(agentic_module, "_call_openai_live", _exploding_call)
+    db = _make_db()
+    index = _make_index()
+    _seed_trade(db, "open1", "AGENTIC_AI")
+    check_agentic_entry(db, index, _ist_now(), _make_settings(), FakeSmartAPI(), FakeOptionFinder(None), {"NIFTY": {"price": 100.0}})
+    assert list(db.scalars(select(AgenticAILog))) == []
+
+
+def test_check_agentic_entry_does_not_log_when_no_technical_verdict(monkeypatch):
+    monkeypatch.setattr(agentic_module, "_call_openai_live", _exploding_call)
+    db = _make_db()
+    index = _make_index()
+    check_agentic_entry(
+        db, index, _ist_now(), _make_settings(), FakeSmartAPI(), FakeOptionFinder(None), {"NIFTY": {"price": 100.0}},
+        technical_verdict=None,
+    )
+    assert list(db.scalars(select(AgenticAILog))) == []
+
+
+def test_check_agentic_entry_logs_a_real_none_decision(monkeypatch):
+    monkeypatch.setattr(
+        agentic_module, "_call_openai_live",
+        lambda *a, **k: agentic_module._LiveCallResult('{"decision":"NONE","confidence":0.3,"reasoning":"unclear"}', None),
+    )
+    db = _make_db()
+    index = _make_index()
+    check_agentic_entry(
+        db, index, _ist_now(), _make_settings(), FakeSmartAPI(), FakeOptionFinder(None), {"NIFTY": {"price": 100.0}},
+        technical_verdict=_AgentVerdict("BULLISH", 0.6, "clean uptrend"),
+    )
+    rows = list(db.scalars(select(AgenticAILog)))
+    assert len(rows) == 1
+    assert rows[0].raw_decision == "NONE"
+    assert rows[0].block_reason is None
+    assert rows[0].reasoning == "unclear"
+
+
+def test_check_agentic_entry_logs_an_opened_trade_with_trap_signals(monkeypatch):
+    monkeypatch.setattr(agentic_module, "symmetric_premium_percent", _identity_rescale)
+    monkeypatch.setattr(
+        agentic_module, "_call_openai_live",
+        lambda *a, **k: agentic_module._LiveCallResult('{"decision":"BUY_PE","confidence":0.69,"reasoning":"bearish catalyst, low ADX"}', None),
+    )
+    db = _make_db()
+    index = _make_index(symbol="BANKNIFTY")
+    _seed_closed_agentic_trade(db, "BANKNIFTY", "BUY_PE", TradeResult.LOSS)
+    _seed_closed_agentic_trade(db, "BANKNIFTY", "BUY_PE", TradeResult.LOSS)
+    option_finder = FakeOptionFinder(_make_contract(lot_size=35))
+    trade = check_agentic_entry(
+        db, index, _ist_now(), _make_settings(account_capital_rupees=100000.0, max_risk_percent_per_trade=10.0),
+        FakeSmartAPI(price=951.9), option_finder, {"BANKNIFTY": {"price": 951.9}},
+        technical_verdict=_AgentVerdict(
+            "BEARISH", 0.69, "weak ADX",
+        ),
+        technical_features=_make_features(adx=15.0, chop_efficiency_ratio=0.1),
+    )
+    assert trade is not None
+    rows = list(db.scalars(select(AgenticAILog)))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.raw_decision == "BUY_PE"
+    assert row.block_reason is None
+    assert row.trade_id == trade.trade_id
+    assert row.same_direction_pe_losses == 2
+    assert row.same_direction_ce_losses == 0
+    assert "CHOP_WEAK_TREND" in row.traps_triggered
+    assert "SAME_DIRECTION_REPEAT_LOSS" in row.traps_triggered
+
+
+def test_check_agentic_entry_logs_a_flow_gate_block(monkeypatch):
+    monkeypatch.setattr(
+        agentic_module, "_call_openai_live",
+        lambda *a, **k: agentic_module._LiveCallResult('{"decision":"BUY_CE","confidence":0.7,"reasoning":"bullish"}', None),
+    )
+    db = _make_db()
+    index = _make_index()
+    features = _make_features(vwap=100.0, vwap_relation="BELOW_VWAP")
+    check_agentic_entry(
+        db, index, _ist_now(), _make_settings(flow_confirmation_enabled=True), FakeSmartAPI(price=90.0),
+        FakeOptionFinder(None), {"NIFTY": {"price": 90.0}},
+        technical_verdict=_AgentVerdict("BULLISH", 0.7, "bullish"),
+        technical_features=features,
+    )
+    rows = list(db.scalars(select(AgenticAILog)))
+    assert len(rows) == 1
+    assert rows[0].raw_decision == "BUY_CE"
+    assert rows[0].block_reason == "FLOW_GATE"
+    assert rows[0].trade_id is None
+
+
+def test_check_agentic_entry_logs_orchestrator_error(monkeypatch):
+    monkeypatch.setattr(
+        agentic_module, "_call_openai_live",
+        lambda *a, **k: agentic_module._LiveCallResult(None, "network error"),
+    )
+    db = _make_db()
+    index = _make_index()
+    check_agentic_entry(
+        db, index, _ist_now(), _make_settings(), FakeSmartAPI(), FakeOptionFinder(None), {"NIFTY": {"price": 100.0}},
+        technical_verdict=_AgentVerdict("BULLISH", 0.6, "clean uptrend"),
+    )
+    rows = list(db.scalars(select(AgenticAILog)))
+    assert len(rows) == 1
+    assert rows[0].raw_decision == "ERROR"
+    assert rows[0].block_reason == "ORCHESTRATOR_ERROR"
+
+
+def test_check_agentic_entry_logs_unparseable_response(monkeypatch):
+    monkeypatch.setattr(
+        agentic_module, "_call_openai_live",
+        lambda *a, **k: agentic_module._LiveCallResult("not json at all", None),
+    )
+    db = _make_db()
+    index = _make_index()
+    check_agentic_entry(
+        db, index, _ist_now(), _make_settings(), FakeSmartAPI(), FakeOptionFinder(None), {"NIFTY": {"price": 100.0}},
+        technical_verdict=_AgentVerdict("BULLISH", 0.6, "clean uptrend"),
+    )
+    rows = list(db.scalars(select(AgenticAILog)))
+    assert len(rows) == 1
+    assert rows[0].raw_decision == "ERROR"
+    assert rows[0].block_reason == "PARSE_ERROR"
