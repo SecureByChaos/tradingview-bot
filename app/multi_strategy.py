@@ -120,6 +120,17 @@ _GIVEBACK_STOP_FLOOR_PERCENT = 12.0
 _GIVEBACK_STOP_RATIO = 0.30
 _GIVEBACK_STOP_ORIGINS = frozenset({"QUICK_SCALP", "AUTONOMOUS_AI", "AGENTIC_AI"})
 
+# Trade-opened/closed Telegram pushes are scoped to whichever strategies are
+# actually trading right now (7 Dec 2026) -- SIGNAL (TradingView's webhook
+# alert has been disabled since 28 Nov 2026) and V7 (same webhook-driven
+# entry path) produce zero new trades, so their own Telegram notifications
+# were removed rather than left firing for nothing; AUTONOMOUS_AI/AGENTIC_AI
+# are the two strategies genuinely opening and closing trades today. AI_ALT_*
+# (evaluation-only shadow trades), AI_ORIGIN_* (paused), QUICK_SCALP and
+# VALIDATED_SIGNAL (both dormant) deliberately stay silent -- revisit this
+# set if any of those populations starts trading again.
+_TELEGRAM_NOTIFY_ORIGINS = frozenset({"AUTONOMOUS_AI", "AGENTIC_AI"})
+
 # AGENTIC_AI only, 18 Nov 2026 -- a second giveback trail covering the gap
 # GIVEBACK_STOP above leaves open below its 12% floor. floor_percent/ratio
 # are admin-configured (PlatformSettings.agentic_midrange_giveback_*, see
@@ -442,7 +453,9 @@ class MultiStrategyTradeManager:
             f"[{strategy.name}] {signal.value} opened @ strike {trade.strike}",
             payload={"trade_id": trade.trade_id, "entry_time_ist": format_ist(trade.entry_time)},
         )
-        self.telegram.send(db, f"Trade Opened\n[{strategy.name}] {signal.value}\nEntry: {trade.entry_price}")
+        # No Telegram push here -- SIGNAL is inactive (TradingView's webhook
+        # alert has been disabled since 28 Nov 2026); see _TELEGRAM_NOTIFY_
+        # ORIGINS above close_trade() for the current scope.
         return WebhookResponse(accepted=True, message="Trade opened")
 
     def record_exit_suggestion(
@@ -946,12 +959,12 @@ class MultiStrategyTradeManager:
             f"[{trade.strategy_name}] trade closed: {reason.value} (strike {trade.strike})",
             payload={"trade_id": trade.trade_id, "pnl_percent": trade.pnl_percent, "exit_time_ist": format_ist(trade.exit_time), "origin": trade.origin},
         )
+        if trade.origin in _TELEGRAM_NOTIFY_ORIGINS:
+            self.telegram.send(db, f"Trade Closed\n[{trade.strategy_name}] {reason.value}\nP&L: {trade.pnl_percent:.2f}%")
         if is_ai_alternative:
             return trade
         if stats.risk_locked:
             log_event(db, "RISK", f"Strategy {trade.strategy_name} locked due to consecutive losses", "WARNING")
-            self.telegram.send(db, f"Strategy Risk Lock\n[{trade.strategy_name}] consecutive losses: {stats.consecutive_losses}")
-        self.telegram.send(db, f"Trade Closed\n[{trade.strategy_name}] {reason.value}\nP&L: {trade.pnl_percent:.2f}%")
         # Exit shadow review removed: it never had real market/indicator context
         # (TradingView only sends that on entry signals) and never affected
         # anything -- no alternative trade, no risk-state impact -- so it was

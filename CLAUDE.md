@@ -295,6 +295,78 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Telegram trade-open/close pushes rescoped to the two strategies actually trading; SIGNAL/V7 notifications removed (7 Dec 2026)
+
+**Requested**, after walking through how to set up Telegram push notifications on iPhone (plain
+Telegram-app setup, nothing new to build there): "Add the same for all active strategies and remove
+inactive strategies." Investigated before touching anything -- confirmed by grep that `TelegramService.
+send()` was only ever called from two places: `app/multi_strategy.py`'s `handle_signal` (Trade Opened,
+`origin` implicitly `SIGNAL`) and `close_trade` (Trade Closed / Strategy Risk Lock, gated by `is_ai_
+alternative = trade.origin != "SIGNAL"` -- despite its misleading name, that gate blocks Telegram for
+every non-SIGNAL origin, not just `AI_ALT_*`), and `app/v7_manager.py`'s own open/close (gated the same
+way, `trade.origin != "SIGNAL"`). `app/ai/autonomous.py` and `app/ai/agentic.py` had **no** Telegram calls
+anywhere, confirmed by grep. "Active" here means exactly what this file's own dated entries have called it
+repeatedly since 30 Nov 2026 -- Autonomous AI and Agentic AI are the only two strategies actually trading;
+SIGNAL (TradingView's webhook alert has been disabled since 28 Nov 2026) and V7 (the same webhook-driven
+entry path) produce zero new trades today.
+
+**Implementation**: new `_TELEGRAM_NOTIFY_ORIGINS = frozenset({"AUTONOMOUS_AI", "AGENTIC_AI"})`
+(`app/multi_strategy.py`, alongside the existing `_GIVEBACK_STOP_ORIGINS` constant it sits next to) --
+`close_trade`'s shared branch (used by every strategy in this app, confirmed via grep: SIGNAL, Quick Scalp,
+Validated Signal, Autonomous AI and Agentic AI all call this one function to close a trade) now sends
+"Trade Closed" only when `trade.origin in _TELEGRAM_NOTIFY_ORIGINS`, checked **before** the existing
+`is_ai_alternative` early-return rather than folded into it -- `is_ai_alternative`'s own job (gating
+`StrategyConfig`-backed stats/risk-lock, which only ever applies to SIGNAL) is completely untouched,
+confirmed by reading the function: this is a notification-scope change only, never a stats/risk-lock
+change. The old SIGNAL-only "Strategy Risk Lock" Telegram push is removed outright (that mechanism is
+`StrategyConfig`-specific and SIGNAL is inactive) -- its `log_event` call stays, only the Telegram send is
+gone. `handle_signal`'s "Trade Opened" Telegram send (SIGNAL) and both of `v7_manager.py`'s own opens/
+closes (V7) are removed the same way, each replaced with a one-line comment pointing at
+`_TELEGRAM_NOTIFY_ORIGINS` for anyone wondering why nothing fires there anymore.
+
+`open_autonomous_trade`/`open_agentic_trade` each gained one new line, right after their existing `log_
+event` call: `TelegramService().send(db, f"Trade Opened\n[{strategy_name}] {signal.value}\nEntry: {trade.
+entry_price}")` -- same message format `handle_signal`'s now-removed SIGNAL push already used, reusing
+`trade.strategy_name`'s existing "Autonomous AI - Bank Nifty" / "Agentic AI - Nifty 50" value rather than
+inventing a new label. `TelegramService` is constructed fresh inline rather than threaded through as a new
+parameter -- it's stateless (reads `PlatformSettings` fresh from `db` on every `send()` call, same pattern
+every other caller in this codebase already uses) and neither module had a trade-manager-style object to
+attach it to.
+
+**Two existing test fixtures encoded the exact opposite invariant on purpose, and both needed updating,
+not just the production code.** `tests/test_autonomous_ai.py`'s and `tests/test_agentic_ai_entry_exit.py`'s
+own `FakeTelegram.send()` each unconditionally `raise AssertionError("... must never notify Telegram")` --
+true before this change, now deliberately false for these two origins. Both rewritten into a recording
+stub (`self.messages: list[str]`), which surfaced that doing so was necessary rather than optional: roughly
+10 existing tests in `test_autonomous_ai.py` alone call `close_trade` indirectly through `check_autonomous_
+exits` (squares-off-at-cutoff, peak-giveback, breakeven-violation, structural-invalidation, stall-exit) and
+would have failed outright against the old raising fixture once `close_trade` actually started calling
+`.send()` for this origin. The renamed `test_check_exits_never_touches_telegram_or_strategy_stats` ->
+`test_check_exits_closing_a_trade_notifies_telegram_but_not_strategy_stats` keeps asserting what's still
+true (no `StrategyConfig`-backed stats touched) while flipping the telegram assertion to match the new,
+intended behavior; one new assertion added to `test_check_agentic_exits_closes_on_model_exit_decision`
+confirms the same for Agentic AI. `tests/test_quick_scalp.py`'s own identically-shaped raising `FakeTelegram`
+was deliberately left untouched -- `QUICK_SCALP` is not in `_TELEGRAM_NOTIFY_ORIGINS` (dormant since 18 Nov
+2026), so it must still never fire, and the unchanged test confirms it doesn't. Full suite: 1479 passed
+(unchanged count -- this reshapes which origins hit an existing code path, not how many tests exist).
+`python3.11 -c "import app.main"` imports cleanly.
+
+**Verified live, not just unit-tested**: started the real app via a scratch script (not uvicorn this time,
+direct module calls) against a scratch SQLite DB, set a real `telegram_bot_token`/`telegram_chat_id` on
+`PlatformSettings`, monkeypatched `requests.post` to capture outbound calls without a real network hop, and
+confirmed: closing an `AUTONOMOUS_AI` trade and an `AGENTIC_AI` trade via the real `MultiStrategyTradeManager.
+close_trade` each produced exactly one captured "Trade Closed" payload with the correct strategy name/exit
+reason/P&L text; closing a `SIGNAL` trade through the identical code path produced zero. Separately called
+the real `open_autonomous_trade` end-to-end (real contract/LTP resolution, real DB write) and confirmed it
+produced exactly one "Trade Opened" payload with the correct entry price.
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After deploying,
+with a real Telegram bot token/chat ID configured on Settings > Notifications, confirm the next real
+Autonomous AI or Agentic AI trade open/close produces an actual push on the iPhone, and confirm no
+Telegram message appears for any SIGNAL or V7 activity (expected to stay silent regardless, since neither
+produces a new trade today) -- if SIGNAL's TradingView webhook is ever re-enabled, revisit `_TELEGRAM_
+NOTIFY_ORIGINS` rather than assume it should include SIGNAL again without checking.
+
 ### Dashboard charts no longer flash/redraw on every 10s poll -- Chart.js instances and canvas DOM nodes are now updated in place, not destroyed and recreated (7 Dec 2026)
 
 **Requested**: "Chart ui is refreshing it should rather continues without seeing refresh." Traced to

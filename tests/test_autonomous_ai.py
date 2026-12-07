@@ -152,8 +152,11 @@ class FakeOptionFinder:
 
 
 class FakeTelegram:
-    def send(self, *_args, **_kwargs) -> None:
-        raise AssertionError("Autonomous AI trades must never notify Telegram")
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def send(self, _db, message: str) -> None:
+        self.messages.append(message)
 
 
 def _make_contract(dte_days: int = 8) -> OptionContract:
@@ -1665,7 +1668,13 @@ def test_check_exits_leaves_trade_open_when_provider_errors(monkeypatch):
     assert trade.status == TradeStatus.OPEN
 
 
-def test_check_exits_never_touches_telegram_or_strategy_stats():
+def test_check_exits_closing_a_trade_notifies_telegram_but_not_strategy_stats():
+    """Autonomous AI is one of the two currently-active strategies (7 Dec
+    2026), so closing a trade now does push a real Telegram "Trade Closed"
+    message -- the opposite of this test's old name/assertion, from before
+    that notification existed. StrategyConfig-backed stats (consecutive-loss
+    risk lock) stay untouched either way: that mechanism only applies to the
+    SIGNAL population, which has no bearing on this origin."""
     db = _make_session()
     _add_trade(db, trade_id="t1", current_premium=200.0)
     trade_manager = _make_trade_manager()
@@ -1674,6 +1683,8 @@ def test_check_exits_never_touches_telegram_or_strategy_stats():
     trade_manager.close_trade(db, trade, 200.0, __import__("app.models", fromlist=["ExitReason"]).ExitReason.AI_DISCRETION_EXIT)
 
     assert trade.status == TradeStatus.CLOSED
+    assert len(trade_manager.telegram.messages) == 1
+    assert "Trade Closed" in trade_manager.telegram.messages[0]
 
 
 def test_check_exits_isolated_from_other_origins(monkeypatch):

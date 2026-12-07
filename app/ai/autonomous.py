@@ -473,6 +473,7 @@ from app.platform import get_index_live_figures, get_or_create_settings, list_in
 from app.premium_model import days_to_expiry, symmetric_premium_percent
 from app.signal_validation import check_market_hours
 from app.smartapi_client import SmartAPIClient
+from app.telegram_service import TelegramService
 from app.time_utils import parse_hhmm, to_ist, utc_now
 
 logger = logging.getLogger(__name__)
@@ -1464,6 +1465,7 @@ def open_autonomous_trade(
         f"[{strategy_name}] Autonomous AI opened {signal.value} @ strike {trade.strike}",
         payload={"trade_id": trade.trade_id, "reasoning": reasoning},
     )
+    TelegramService().send(db, f"Trade Opened\n[{strategy_name}] {signal.value}\nEntry: {trade.entry_price}")
     logger.info("[AUTONOMOUS_AI] %s opened %s for %s", ORIGIN, signal.value, index.symbol)
     return trade
 
