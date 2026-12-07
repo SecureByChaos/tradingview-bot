@@ -113,62 +113,115 @@ function conditionsBlockHtml(c) {
     '</div>';
 }
 
+let tradeIdsRendered = [];
+
+// Peak MFE is omitted (not shown as 0%) until the trade has ticked at least
+// once since open -- matches db_models.StrategyTrade.mfe_percent's own
+// null-means-not-recorded convention.
+function tradeMfeHtml(trade) {
+  return (trade.mfe_percent === null || trade.mfe_percent === undefined)
+    ? ''
+    : '<div><div class="label">Peak (MFE)</div><div class="value profit" title="Best this trade has traded, as % of entry premium">+' + trade.mfe_percent + '%</div></div>';
+}
+
+function tradeCardHtml(trade) {
+  const cls = (trade.pnl_percent || 0) >= 0 ? 'profit' : 'loss';
+  const sign = (trade.pnl_percent || 0) >= 0 ? '+' : '';
+  // source badge only for non-signal trades (AI Origin · Claude/Openai) --
+  // a plain signal trade is the common case and needs no extra label.
+  const sourceBadge = trade.origin !== 'SIGNAL'
+    ? ' <span class="badge text-bg-info">' + trade.source_label + '</span>'
+    : '';
+  // LIVE called out prominently (real money) for any trade, signal or AI
+  // Origin alike -- PAPER is the expected default and gets no badge at all.
+  const modeBadge = trade.mode === 'LIVE'
+    ? ' <span class="badge text-bg-danger" title="Real order, not paper">LIVE</span>'
+    : '';
+  return '<div class="trade-card">' +
+    '<div class="trade-card-header"><strong>' + trade.index_display_name + ' ' + trade.strike + ' · ' + trade.position_label + '</strong>' +
+    '<span class="badge text-bg-success">Open</span>' + sourceBadge + modeBadge + '</div>' +
+    '<div class="trade-card-strategy">Strategy: ' + trade.strategy_name + '</div>' +
+    '<div class="trade-card-figures">' +
+    '<div><div class="label">Entry</div><div class="value">' + trade.entry_price + '</div></div>' +
+    '<div><div class="label">Capital (₹)</div><div class="value">₹' + (trade.investment_amount || 0).toFixed(2) + '</div></div>' +
+    '<div><div class="label">Current</div><div class="value" id="trade-current-' + trade.trade_id + '">' + trade.current_premium + '</div></div>' +
+    '<div><div class="label">Live P&amp;L</div><div class="value ' + cls + '" id="trade-pnl-' + trade.trade_id + '">' + sign + trade.pnl_percent + '%</div></div>' +
+    '<div id="trade-mfe-' + trade.trade_id + '">' + tradeMfeHtml(trade) + '</div>' +
+    '</div>' +
+    '<div class="trade-chart-wrap"><canvas id="chart-' + trade.trade_id + '" role="img" aria-label="Premium chart for ' + trade.index_display_name + ' ' + trade.position_label + '"></canvas></div>' +
+    '</div>';
+}
+
+function createTradeChart(trade) {
+  const rising = trade.history[trade.history.length - 1] >= trade.history[0];
+  const color = rising ? '#45d68a' : '#ff6577';
+  const ctx = document.getElementById('chart-' + trade.trade_id);
+  if (!ctx) { return; }
+  tradeCharts[trade.trade_id] = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: trade.history.map(function (_, i) { return i; }),
+      datasets: [{ data: trade.history, borderColor: color, backgroundColor: color + '22', fill: true, borderWidth: 2, pointRadius: 0, tension: 0.3 }]
+    },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { display: false } } }
+  });
+}
+
+// 7 Dec 2026: the open-trades set rarely changes between 10s polls (a
+// position stays open for minutes to hours), but every poll used to destroy
+// and rebuild the whole grid and every sparkline chart regardless -- a
+// visible flash each cycle even when nothing material changed. Now a poll
+// that finds the exact same set of open trade_ids only patches the figures
+// that can actually move (current premium, live P&L, peak MFE) and updates
+// each sparkline's data in place via chart.update('none'); the full
+// destroy-and-rebuild path only runs when a trade actually opens or closes.
 function renderTrades(trades) {
   document.getElementById('trade-count').textContent = trades.length;
   const grid = document.getElementById('trade-cards');
   const empty = document.getElementById('trade-empty-state');
-  Object.keys(tradeCharts).forEach(function (id) { tradeCharts[id].destroy(); delete tradeCharts[id]; });
-  if (!trades.length) {
-    grid.innerHTML = '';
-    empty.style.display = 'block';
+  const ids = trades.map(function (t) { return t.trade_id; });
+  const sameSet = ids.length === tradeIdsRendered.length &&
+    ids.every(function (id, i) { return id === tradeIdsRendered[i]; });
+
+  if (!sameSet) {
+    Object.keys(tradeCharts).forEach(function (id) { tradeCharts[id].destroy(); delete tradeCharts[id]; });
+    if (!trades.length) {
+      grid.innerHTML = '';
+      empty.style.display = 'block';
+      tradeIdsRendered = [];
+      return;
+    }
+    empty.style.display = 'none';
+    grid.innerHTML = trades.map(tradeCardHtml).join('');
+    trades.forEach(createTradeChart);
+    tradeIdsRendered = ids;
     return;
   }
-  empty.style.display = 'none';
-  grid.innerHTML = trades.map(function (trade) {
+
+  if (!trades.length) { return; }
+
+  trades.forEach(function (trade) {
     const cls = (trade.pnl_percent || 0) >= 0 ? 'profit' : 'loss';
     const sign = (trade.pnl_percent || 0) >= 0 ? '+' : '';
-    // source badge only for non-signal trades (AI Origin · Claude/Openai) --
-    // a plain signal trade is the common case and needs no extra label.
-    const sourceBadge = trade.origin !== 'SIGNAL'
-      ? ' <span class="badge text-bg-info">' + trade.source_label + '</span>'
-      : '';
-    // LIVE called out prominently (real money) for any trade, signal or AI
-    // Origin alike -- PAPER is the expected default and gets no badge at all.
-    const modeBadge = trade.mode === 'LIVE'
-      ? ' <span class="badge text-bg-danger" title="Real order, not paper">LIVE</span>'
-      : '';
-    // Peak MFE is omitted (not shown as 0%) until the trade has ticked at
-    // least once since open -- matches db_models.StrategyTrade.mfe_percent's
-    // own null-means-not-recorded convention.
-    const mfeFigure = (trade.mfe_percent === null || trade.mfe_percent === undefined)
-      ? ''
-      : '<div><div class="label">Peak (MFE)</div><div class="value profit" title="Best this trade has traded, as % of entry premium">+' + trade.mfe_percent + '%</div></div>';
-    return '<div class="trade-card">' +
-      '<div class="trade-card-header"><strong>' + trade.index_display_name + ' ' + trade.strike + ' · ' + trade.position_label + '</strong>' +
-      '<span class="badge text-bg-success">Open</span>' + sourceBadge + modeBadge + '</div>' +
-      '<div class="trade-card-strategy">Strategy: ' + trade.strategy_name + '</div>' +
-      '<div class="trade-card-figures">' +
-      '<div><div class="label">Entry</div><div class="value">' + trade.entry_price + '</div></div>' +
-      '<div><div class="label">Capital (₹)</div><div class="value">₹' + (trade.investment_amount || 0).toFixed(2) + '</div></div>' +
-      '<div><div class="label">Current</div><div class="value">' + trade.current_premium + '</div></div>' +
-      '<div><div class="label">Live P&amp;L</div><div class="value ' + cls + '">' + sign + trade.pnl_percent + '%</div></div>' +
-      mfeFigure +
-      '</div>' +
-      '<div class="trade-chart-wrap"><canvas id="chart-' + trade.trade_id + '" role="img" aria-label="Premium chart for ' + trade.index_display_name + ' ' + trade.position_label + '"></canvas></div>' +
-      '</div>';
-  }).join('');
-  trades.forEach(function (trade) {
-    const rising = trade.history[trade.history.length - 1] >= trade.history[0];
-    const color = rising ? '#45d68a' : '#ff6577';
-    const ctx = document.getElementById('chart-' + trade.trade_id);
-    tradeCharts[trade.trade_id] = new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: trade.history.map(function (_, i) { return i; }),
-        datasets: [{ data: trade.history, borderColor: color, backgroundColor: color + '22', fill: true, borderWidth: 2, pointRadius: 0, tension: 0.3 }]
-      },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { display: false } } }
-    });
+    const currentEl = document.getElementById('trade-current-' + trade.trade_id);
+    if (currentEl) { currentEl.textContent = trade.current_premium; }
+    const pnlEl = document.getElementById('trade-pnl-' + trade.trade_id);
+    if (pnlEl) {
+      pnlEl.textContent = sign + trade.pnl_percent + '%';
+      pnlEl.className = 'value ' + cls;
+    }
+    const mfeEl = document.getElementById('trade-mfe-' + trade.trade_id);
+    if (mfeEl) { mfeEl.innerHTML = tradeMfeHtml(trade); }
+    const chart = tradeCharts[trade.trade_id];
+    if (chart) {
+      const rising = trade.history[trade.history.length - 1] >= trade.history[0];
+      const color = rising ? '#45d68a' : '#ff6577';
+      chart.data.labels = trade.history.map(function (_, i) { return i; });
+      chart.data.datasets[0].data = trade.history;
+      chart.data.datasets[0].borderColor = color;
+      chart.data.datasets[0].backgroundColor = color + '22';
+      chart.update('none');
+    }
   });
 }
 
@@ -183,97 +236,152 @@ function renderTrades(trades) {
 // label (HH:MM) on the x axis instead of hiding it.
 const STRATEGY_COLOR = { 'Autonomous AI': '#4da3ff', 'Agentic AI': '#ffb347' };
 
+let priceChartSymbolsRendered = [];
+let priceChartHasDataMap = {};
+
+function priceLineDataset(c) {
+  return {
+    type: 'line',
+    label: c.display_name,
+    data: (c.prices || []).map(function (p, i) { return { x: i, y: p }; }),
+    borderColor: '#8bb4ff',
+    backgroundColor: 'transparent',
+    borderWidth: 1.5,
+    pointRadius: 0,
+    tension: 0.15,
+    fill: false,
+    order: 2,
+  };
+}
+
+function priceMarkerDatasets(markers) {
+  const datasets = [];
+  ['Autonomous AI', 'Agentic AI'].forEach(function (strategy) {
+    ['ENTRY', 'EXIT'].forEach(function (kind) {
+      const points = (markers || []).filter(function (m) { return m.strategy === strategy && m.kind === kind; });
+      if (!points.length) { return; }
+      datasets.push({
+        type: 'scatter',
+        label: strategy + ' ' + (kind === 'ENTRY' ? 'bought' : 'sold'),
+        data: points.map(function (m) { return { x: m.bar_index, y: m.price, meta: m }; }),
+        showLine: false,
+        pointBackgroundColor: STRATEGY_COLOR[strategy],
+        pointBorderColor: STRATEGY_COLOR[strategy],
+        pointStyle: 'triangle',
+        pointRotation: kind === 'ENTRY' ? 0 : 180,
+        pointRadius: 6,
+        pointHoverRadius: 8,
+        order: 1,
+      });
+    });
+  });
+  return datasets;
+}
+
+function priceChartCardHtml(c) {
+  // No bars yet for today (market not open yet, a weekend/holiday, or this
+  // index's candle history hasn't caught up) -- show why, rather than a
+  // silently blank canvas with no chart drawn and no explanation.
+  const hasData = (c.prices || []).length > 0;
+  const body = hasData
+    ? '<div class="chart-card-wrap"><canvas id="price-chart-' + c.symbol + '" role="img" aria-label="' + c.display_name + ' intraday price with trade markers"></canvas></div>'
+    : '<div class="empty-state">No intraday price data yet today for ' + c.display_name + ' -- shows once the market is open and candles start accumulating.</div>';
+  return '<div class="chart-card">' +
+    '<div class="chart-card-header"><strong>' + c.display_name + '</strong></div>' +
+    '<div id="chart-conditions-' + c.symbol + '">' + conditionsBlockHtml(c.conditions) + '</div>' +
+    body +
+    '<div class="chart-legend">' +
+    '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Autonomous AI'] + ';"></span>Autonomous AI</span>' +
+    '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Agentic AI'] + ';"></span>Agentic AI</span>' +
+    '<span>&#9650; bought &middot; &#9660; sold</span>' +
+    '</div>' +
+    '</div>';
+}
+
+function createPriceChart(c) {
+  const canvas = document.getElementById('price-chart-' + c.symbol);
+  if (!canvas) { return; }
+  const labels = c.labels || [];
+  priceCharts[c.symbol] = new Chart(canvas, {
+    data: { datasets: [priceLineDataset(c)].concat(priceMarkerDatasets(c.markers)) },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: function (ctx) {
+              const meta = ctx.raw && ctx.raw.meta;
+              if (!meta) { return ctx.dataset.label + ': ' + ctx.parsed.y; }
+              const dir = meta.direction === 'BUY_CE' ? 'Call' : 'Put';
+              const resultText = meta.result ? ' (' + meta.result + ')' : '';
+              return meta.strategy + ' ' + (meta.kind === 'ENTRY' ? 'bought' : 'sold') + ' ' + dir + ' at ' + meta.time_label + resultText;
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          type: 'linear',
+          min: 0,
+          max: Math.max(1, labels.length - 1),
+          ticks: { callback: function (value) { return labels[value] || ''; }, maxTicksLimit: 8 },
+          grid: { display: false },
+        },
+        y: { ticks: { font: { size: 10 } } },
+      },
+    },
+  });
+}
+
+// 7 Dec 2026: the enabled-index set and whether each one has today's bars
+// yet almost never changes between 10s polls, but every poll used to
+// destroy and rebuild the whole section -- clearing and redrawing every
+// canvas (axes, grid lines, markers) even when the underlying data was
+// identical or had only ticked slightly, which is the visible chart
+// "refresh" this was built to stop. A poll that finds the same symbols in
+// the same hasData state now only replaces the conditions text and updates
+// each chart's datasets via chart.update('none') -- no canvas teardown, no
+// visible flash. The full destroy-and-rebuild path still runs whenever the
+// set of indexes or which ones have data changes (a fresh deploy, market
+// just opened for the first bar of the day).
 function renderPriceCharts(charts) {
   const container = document.getElementById('price-charts');
   const items = charts || [];
-  Object.keys(priceCharts).forEach(function (id) { priceCharts[id].destroy(); delete priceCharts[id]; });
-  if (!items.length) { container.innerHTML = ''; return; }
-  container.innerHTML = items.map(function (c) {
-    // No bars yet for today (market not open yet, a weekend/holiday, or this
-    // index's candle history hasn't caught up) -- show why, rather than a
-    // silently blank canvas with no chart drawn and no explanation.
-    const hasData = (c.prices || []).length > 0;
-    const body = hasData
-      ? '<div class="chart-card-wrap"><canvas id="price-chart-' + c.symbol + '" role="img" aria-label="' + c.display_name + ' intraday price with trade markers"></canvas></div>'
-      : '<div class="empty-state">No intraday price data yet today for ' + c.display_name + ' -- shows once the market is open and candles start accumulating.</div>';
-    return '<div class="chart-card">' +
-      '<div class="chart-card-header"><strong>' + c.display_name + '</strong></div>' +
-      conditionsBlockHtml(c.conditions) +
-      body +
-      '<div class="chart-legend">' +
-      '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Autonomous AI'] + ';"></span>Autonomous AI</span>' +
-      '<span><span class="chart-legend-dot" style="background:' + STRATEGY_COLOR['Agentic AI'] + ';"></span>Agentic AI</span>' +
-      '<span>&#9650; bought &middot; &#9660; sold</span>' +
-      '</div>' +
-      '</div>';
-  }).join('');
+  const symbols = items.map(function (c) { return c.symbol; });
+  const sameShape = symbols.length === priceChartSymbolsRendered.length &&
+    symbols.every(function (s, i) {
+      return s === priceChartSymbolsRendered[i] &&
+        priceChartHasDataMap[s] === ((items[i].prices || []).length > 0);
+    });
+
+  if (!sameShape) {
+    Object.keys(priceCharts).forEach(function (id) { priceCharts[id].destroy(); delete priceCharts[id]; });
+    if (!items.length) {
+      container.innerHTML = '';
+      priceChartSymbolsRendered = [];
+      priceChartHasDataMap = {};
+      return;
+    }
+    container.innerHTML = items.map(priceChartCardHtml).join('');
+    items.forEach(function (c) { if ((c.prices || []).length) { createPriceChart(c); } });
+    priceChartSymbolsRendered = symbols;
+    priceChartHasDataMap = {};
+    items.forEach(function (c) { priceChartHasDataMap[c.symbol] = (c.prices || []).length > 0; });
+    return;
+  }
+
   items.forEach(function (c) {
+    const condEl = document.getElementById('chart-conditions-' + c.symbol);
+    if (condEl) { condEl.innerHTML = conditionsBlockHtml(c.conditions); }
+    const chart = priceCharts[c.symbol];
+    if (!chart) { return; }
     const labels = c.labels || [];
-    const prices = c.prices || [];
-    const canvas = document.getElementById('price-chart-' + c.symbol);
-    if (!prices.length || !canvas) { return; }
-    const datasets = [{
-      type: 'line',
-      label: c.display_name,
-      data: prices.map(function (p, i) { return { x: i, y: p }; }),
-      borderColor: '#8bb4ff',
-      backgroundColor: 'transparent',
-      borderWidth: 1.5,
-      pointRadius: 0,
-      tension: 0.15,
-      fill: false,
-      order: 2,
-    }];
-    ['Autonomous AI', 'Agentic AI'].forEach(function (strategy) {
-      ['ENTRY', 'EXIT'].forEach(function (kind) {
-        const points = (c.markers || []).filter(function (m) { return m.strategy === strategy && m.kind === kind; });
-        if (!points.length) { return; }
-        datasets.push({
-          type: 'scatter',
-          label: strategy + ' ' + (kind === 'ENTRY' ? 'bought' : 'sold'),
-          data: points.map(function (m) { return { x: m.bar_index, y: m.price, meta: m }; }),
-          showLine: false,
-          pointBackgroundColor: STRATEGY_COLOR[strategy],
-          pointBorderColor: STRATEGY_COLOR[strategy],
-          pointStyle: 'triangle',
-          pointRotation: kind === 'ENTRY' ? 0 : 180,
-          pointRadius: 6,
-          pointHoverRadius: 8,
-          order: 1,
-        });
-      });
-    });
-    priceCharts[c.symbol] = new Chart(canvas, {
-      data: { datasets: datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
-              label: function (ctx) {
-                const meta = ctx.raw && ctx.raw.meta;
-                if (!meta) { return ctx.dataset.label + ': ' + ctx.parsed.y; }
-                const dir = meta.direction === 'BUY_CE' ? 'Call' : 'Put';
-                const resultText = meta.result ? ' (' + meta.result + ')' : '';
-                return meta.strategy + ' ' + (meta.kind === 'ENTRY' ? 'bought' : 'sold') + ' ' + dir + ' at ' + meta.time_label + resultText;
-              }
-            }
-          }
-        },
-        scales: {
-          x: {
-            type: 'linear',
-            min: 0,
-            max: Math.max(1, labels.length - 1),
-            ticks: { callback: function (value) { return labels[value] || ''; }, maxTicksLimit: 8 },
-            grid: { display: false },
-          },
-          y: { ticks: { font: { size: 10 } } },
-        },
-      },
-    });
+    chart.data.datasets = [priceLineDataset(c)].concat(priceMarkerDatasets(c.markers));
+    chart.options.scales.x.max = Math.max(1, labels.length - 1);
+    chart.options.scales.x.ticks.callback = function (value) { return labels[value] || ''; };
+    chart.update('none');
   });
 }
 
