@@ -295,6 +295,124 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Known-trap awareness for Agentic AI -- shared trap registry, prompt cautions, decision logging; no hard gate yet (7 Dec 2026, same day)
+
+**Reported**, directly after the Telegram rescoping (below) shipped: "Look at todays trades. We bought
+trades in traps." Investigated with real production data before building anything. Logged into
+`strikevault.run.place` and pulled the real trade-history export: 3 trades today, all `Agentic AI - Bank
+Nifty`, all `BUY_PE`, same strike (63800), within a 2-hour window (10:17 AM-12:37 PM IST). Two of three lost
+with the running premium never moving favorably at all first -- MFE 0.26%/0.01%, MAE -8.24%/-6.81% -- the
+textbook shape of entering straight into a reversal rather than a thesis that slowly failed. Every one of the
+three decisions' own `ai_reasoning` names the exact risk and trades anyway ("low ADX and mixed market
+efficiency limit trend confirmation", "Weak ADX and the modest recent decline temper confidence", "limited
+ADX strength... temper conviction"). Matched a live dashboard screenshot shared the same turn: Bank Nifty
+reading "🟡 Marginal · ADX: 21.1 · Session: CHOP ZONE" and "Efficiency ratio: 0.06 · 🔴 Choppy" at the time.
+
+**Confirmed, by reading `app/ai/agentic.py` directly, that ADX/chop are only a soft, persuasive prompt
+caution for this origin** ("A CHOPPY efficiency reading or a NEUTRAL/UNKNOWN regime are both reasons to lean
+NEUTRAL yourself..."), never a hard Python gate -- unlike AI Origination, which has a validated, admin-opt-in
+chop+ADX AND gate (27 Aug 2026), and unlike Autonomous AI, which escalated an almost identical soft-caution
+failure to a hard CHOP_ZONE rule after it wasn't enough on its own. Agentic AI also has no same-direction
+consecutive-loss gate (AI Origination has one, validated 17-19 Aug 2026; Agentic AI doesn't) and no
+per-decision audit table (Autonomous AI has `autonomous_ai_logs`; Agentic AI had nothing -- confirmed by a
+grep for `market_context_json` in this file returning no output at all).
+
+**Discussed before building, per explicit instruction** ("I need agents who know such traps and avoid
+trading. Bot should know all the strategies and traps. Discuss before building"). Proposed a shared
+`app/ai/trap_registry.py` rather than a fourth independent, Agentic-AI-specific rediscovery of the same
+handful of failure shapes this project has already paid for separately in AI Origination and Autonomous AI.
+Three genuine design branches put to the user rather than decided unilaterally, all answered with the
+recommended option: **scope** -- Agentic AI now, registry designed to extend to AI Origination/Autonomous AI
+later, not a day-one consolidation of currently-working code; **enforcement** -- prompt-only caution plus a
+new decision-level log first, a hard gate only once real history exists to backtest it against (Agentic AI
+has none today, unlike every other gate in this project, which was validated before shipping as a block); and
+**rule-based scope** -- AI-driven strategies only, never BNV5.1/BNV6/BNV7/NV1 (no free-text reasoning to
+caution, and under their own change freeze regardless).
+
+**Implementation**:
+
+- **`app/ai/trap_registry.py`** (new, shared module): `TrapContext` (adx, chop_efficiency_ratio,
+  trend_duration_pct_of_session, move_extent_atr, same_direction_consecutive_losses -- every field optional,
+  every check fails closed on `None`, never defaults to "trap detected") and three checks, each reusing an
+  already-established project constant rather than inventing a new one: `check_chop_weak_trend` (ADX below
+  `app.market_context.ADX_TRENDING` -- deliberately the looser "Marginal-or-weaker" band, not AI Origination's
+  own stricter no-trend floor, since the real trigger reading (ADX 21.1) sat in Marginal, not below the
+  no-trend floor, and the point of this check is to catch exactly that shape -- AND efficiency ratio below the
+  CHOPPY band every `chop_label()`-style helper in this project already uses); `check_trend_already_mature`
+  (trend duration ≥90% of session OR move extent ≥5.99 ATR, the exact reading on the trade that originally
+  triggered `freshness_resolution_check.py`, 26 Aug 2026); `check_same_direction_repeat_loss` (≥2 consecutive
+  same-direction losses today, AI Origination's own validated floor). `evaluate_traps()` runs every check and
+  returns all results, triggered or not, so a non-trigger is as queryable later as a trigger;
+  `build_trap_caution_block()` renders only the triggered ones' text, omitted entirely (not an empty header)
+  when nothing fires.
+- **`app/ai/agentic.py`**: `_TechnicalFeatures` gained `trend_duration_pct_of_session`/`move_extent_atr`, read
+  straight off the `build_market_context()` result `_compute_technical_features` already computes every cycle
+  (zero new computation, same pattern `chop_efficiency_ratio` itself was added under on 22 Nov 2026). New
+  `_same_direction_consecutive_losses(db, index_symbol, action)` mirrors AI Origination's own function exactly,
+  scoped to `origin == "AGENTIC_AI"`. The two direction-agnostic checks (CHOP_WEAK_TREND, TREND_ALREADY_MATURE)
+  are evaluated from `technical_features` and their caution text appended to the **Technical & Flow Agent's**
+  own prompt (`_build_technical_prompt`) -- the agent whose whole job is interpreting these exact readings, and
+  which already has the right instinct ("lean NEUTRAL") this just reinforces with a concrete, documented
+  precedent. SAME_DIRECTION_REPEAT_LOSS is direction-specific, so it's evaluated against BOTH candidate
+  directions (`ce_streak`/`pe_streak`, two cheap indexed queries per cycle per index) and shown in the
+  **Orchestrator's** own prompt (`_build_orchestrator_prompt`) -- the agent that actually picks direction --
+  with each caution line explicitly naming BUY_CE or BUY_PE rather than the registry's generic "this exact
+  direction" wording, since the Orchestrator hasn't chosen one yet when it reads this.
+- **New `AgenticAILog` table** (`app/db_models.py`, mirrors `AutonomousAILog`'s own shape and reasoning almost
+  exactly -- a brand-new table, so `Base.metadata.create_all()` creates it automatically on next deploy, no
+  migration needed) and **`app/ai/agentic_log.py`**'s `record_entry_decision()` (mirrors
+  `app.ai.autonomous_log`'s own isolated-module-plus-one-import shape, never raises -- a logging table must
+  never be able to stop a trading cycle). Persists the Orchestrator's raw decision, both sub-agents' leans, the
+  feature snapshot, both same-direction streaks regardless of which (if any) the decision picked, and which
+  known traps fired (comma-joined names plus every check's own detail string, triggered or not, so a future
+  trap added to the registry needs no schema change). Wired into `check_agentic_entry` at every point a real
+  directional lean is reached or attempted: a genuine NONE, an orchestrator call failure (`ORCHESTRATOR_ERROR`),
+  an unparseable response (`PARSE_ERROR`), a Flow-Confirmation-Gate block (`FLOW_GATE`), or an opened trade
+  (`block_reason=None`, or `EXECUTION_FAILED` if contract/LTP resolution fails afterward). Deliberately NOT
+  logged for the severe-news kill switch, an already-open position, a risk-gate block, a missing live price, or
+  a missing Technical verdict -- same "no direction was ever considered" exclusion `AutonomousAILog` already
+  applies to its own equivalent skips.
+- **Enforcement is exactly what was agreed: prompt-only plus logging, nothing more.** No trade is blocked by
+  any of this -- confirmed directly in the live verification below, where a trade reproducing the real trigger
+  shape still opens with both known traps correctly flagged and persisted. A future hard gate for this origin
+  is a real, separate decision this table now makes possible to validate, the same evidentiary bar every other
+  gate in this project (DTE floor, same-direction consecutive-loss, confidence floor) has been held to before
+  shipping as a block -- not decided here.
+
+49 new tests: `tests/test_trap_registry.py` (17 -- each check's trigger/no-trigger/fails-closed/boundary
+cases, including a direct reproduction of the real 7 Dec trigger reading; `evaluate_traps`/
+`build_trap_caution_block`), `tests/test_agentic_log.py` (11 -- full feature-snapshot capture, trade-opened/
+flow-gate/orchestrator-error cases, trap-signal persistence keeping only triggered names but every detail,
+empty-reasoning-as-None, the write-never-raises guarantee, a `None` features object not crashing), and 21 new
+in `tests/test_agentic_ai_entry_exit.py` (the Technical prompt carrying/omitting each direction-agnostic
+caution, the Orchestrator prompt carrying/omitting the same-direction caution for the correct direction only
+and correctly labeled BUY_CE/BUY_PE, an integration test confirming two real seeded same-direction losses
+actually reach the Orchestrator's own prompt text, and `check_agentic_entry` logging correctly -- or correctly
+NOT logging -- at every gate). Full suite: 1528 passed (was 1479). `python -c "import app.main"` imports
+cleanly.
+
+**Verified live, not just unit-tested**: seeded a scratch SQLite DB via the real `Base.metadata.create_all()`
+path (confirming `agentic_ai_logs` auto-creates with no migration), seeded two real same-direction `BUY_PE`
+losses today on Bank Nifty, and called the real `check_agentic_entry` with a feature snapshot reproducing the
+exact trigger reading (ADX 21.1, efficiency ratio 0.06) and a stubbed Orchestrator response choosing `BUY_PE`
+anyway. Confirmed: the trade still opens (enforcement is prompt-only, exactly as agreed), and the persisted
+`AgenticAILog` row correctly shows `traps_triggered="CHOP_WEAK_TREND,SAME_DIRECTION_REPEAT_LOSS"`,
+`same_direction_pe_losses=2`, `same_direction_ce_losses=0`, and the full detail string for all three checks
+including the one that correctly did NOT fire (`TREND_ALREADY_MATURE=trend age unavailable`).
+
+**Not deployed** -- per this project's own ground rules, deployment is manual and separate. After deploying,
+confirm `agentic_ai_logs` actually accumulates real rows on real cycles, and watch the trap frequency over the
+following few weeks: how often `CHOP_WEAK_TREND`/`TREND_ALREADY_MATURE`/`SAME_DIRECTION_REPEAT_LOSS` fire,
+whether the Orchestrator's own `reasoning` shows it actually weighing the caution differently once it's named
+as a documented trap (versus just restating the same ADX/chop numbers it already had) -- the same open
+question this project has asked of every other soft prompt caution before deciding whether to escalate it.
+Once a few weeks of real decisions accumulate, `agentic_ai_logs` is what a real backtest of a hard
+CHOP_WEAK_TREND or SAME_DIRECTION_REPEAT_LOSS gate for this origin would run against -- not done in this pass,
+and should not be done from anecdote alone, per the same discipline that produced this table in the first
+place. If a future pass consolidates AI Origination's and Autonomous AI's own separately-built trap checks
+into this same registry (explicitly deferred, not rejected, in this round), re-read each one's own validated
+threshold before reusing it here rather than assuming this module's current values already match.
+
 ### Telegram trade-open/close pushes rescoped to the two strategies actually trading; SIGNAL/V7 notifications removed (7 Dec 2026)
 
 **Requested**, after walking through how to set up Telegram push notifications on iPhone (plain
