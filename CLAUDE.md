@@ -295,6 +295,28 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Quick-exit replay tooling for Autonomous AI -- built, not yet run (8 Dec 2026)
+
+**Trigger**: a 3-month export (1 Sep-8 Dec, 285 closed Autonomous AI trades, net -Rs 23,273) showed 57 trades
+closed by the model's own `AI_DISCRETION_EXIT` within 10 minutes of entry, for -Rs 33,237 -- more than the whole
+loss. Same analysis: entries outside today's 10:30-13:30 window lost -Rs 38k before 17 Nov (window confirmed);
+`giveback_ratio_backtest.py --origin-like AUTONOMOUS_AI` run for real on the server found floor 2%/ratio 60% (the
+existing Autonomous Mid-Range Giveback Cap defaults) reliably better (n=183, delta +1.16%, 90% CI [+0.27, +2.05]),
+19 of 40 cells clearing the bar; Agentic AI weaker (8 of 40, 2%/70% best). An export-based estimate showed that
+cap mostly fixes the 10-30 minute AI-exit trades, barely the sub-10-minute ones (only 13 of 57 ever reached +2%).
+
+**Built**: `scripts/quick_exit_replay.py`. For each fast AI exit and each candidate minimum hold M (from entry),
+continues the trade from its real exit to entry+M applying only the mechanical exits that would still run (15:00
+cutoff, never-confirmed cap, real stop, real target; adverse-first intrabar), else exits at the M-minute close.
+Two premium sources, reported separately, never blended: EXACT from `data/option_candles/` (fill it first with
+`pull_option_candles --origin AUTONOMOUS_AI`; expired contracts are gone for good), and ESTIMATE from stored index
+1-min candles x `app.premium_model.lambda_for` (linear, no theta -- flatters holding). Reports n, mean delta,
+bootstrap 90% CI, rupee delta per M. Reuses `stall_exit_backtest`'s `db_timestamp_to_ist`/`load_premium_series`.
+16 tests in `tests/test_quick_exit_replay.py`. Read-only; no app change.
+
+**Not run** -- needs the server DB. A minimum-hold rule should ship only if EXACT shows holding reliably better
+with n >= 20; the ESTIMATE section alone is not enough.
+
 ### Known-trap awareness for Agentic AI -- shared trap registry, prompt cautions, decision logging; no hard gate yet (7 Dec 2026, same day)
 
 **Reported**, directly after the Telegram rescoping (below) shipped: "Look at todays trades. We bought
