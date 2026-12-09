@@ -166,6 +166,19 @@ class PlatformSettings(Base):
     autonomous_midrange_giveback_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     autonomous_midrange_giveback_floor_percent: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
     autonomous_midrange_giveback_ratio: Mapped[float] = mapped_column(Float, default=0.60, nullable=False)
+    # 9 Dec 2026: minimum hold before Autonomous AI's own model may close a
+    # trade at its discretion (AI_DISCRETION_EXIT). scripts/quick_exit_replay.py
+    # found the 57 AI_DISCRETION_EXIT closes within 10 min of entry (1 Sep-8
+    # Dec, -Rs 33,237) would have done reliably better held to 20 min on the
+    # ESTIMATE section (n=57, +2.20%/trade, 90% CI [+0.87, +3.56], +Rs 20,561)
+    # -- but the EXACT section (real archived option premium) covered only 3
+    # trades, so this is NOT validated on real premium yet. Off by default --
+    # deploying this changes nothing. Only the model's discretionary EXIT is
+    # held back; every deterministic exit (stop/target/never-confirmed cap on
+    # the 30s monitor, session cutoff, trail, breakeven, stall, structural)
+    # still fires inside the hold window exactly as before.
+    autonomous_min_hold_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    autonomous_min_hold_minutes: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 

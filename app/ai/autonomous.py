@@ -1669,6 +1669,12 @@ def check_autonomous_exits(
     now_minutes = now_ist.hour * 60 + now_ist.minute
     minutes_to_close = max(end_minutes - now_minutes, 0)
     features_by_index = features_by_index or {}
+    platform_settings = get_or_create_settings(db) if trades else None
+    min_hold_minutes: Optional[int] = (
+        int(platform_settings.autonomous_min_hold_minutes)
+        if platform_settings is not None and platform_settings.autonomous_min_hold_enabled
+        else None
+    )
 
     for trade in trades:
         try:
@@ -1756,6 +1762,18 @@ def check_autonomous_exits(
                 logger.info(
                     "[AUTONOMOUS_AI] %s closed AUTONOMOUS_STRUCTURAL_EXIT (%s vs %s)",
                     trade.trade_id, features.vwap_relation, trade.option_type,
+                )
+                continue
+
+            # Minimum hold (9 Dec 2026, admin opt-in, off by default -- see
+            # PlatformSettings.autonomous_min_hold_enabled). Placed after every
+            # deterministic exit above and before the model call, so it only
+            # ever holds back the model's own discretionary EXIT -- and skips
+            # the API call too, since its answer couldn't be acted on anyway.
+            if min_hold_minutes is not None and elapsed_minutes < min_hold_minutes:
+                logger.info(
+                    "[AUTONOMOUS_AI] %s inside %d-min minimum hold (%.1f min elapsed) -- model exit check skipped",
+                    trade.trade_id, min_hold_minutes, elapsed_minutes,
                 )
                 continue
 

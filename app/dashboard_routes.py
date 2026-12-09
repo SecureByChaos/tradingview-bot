@@ -896,6 +896,8 @@ def update_settings_page(
     autonomous_midrange_giveback_enabled: Annotated[str | None, Form()] = None,
     autonomous_midrange_giveback_floor_percent: Annotated[float, Form()] = 2.0,
     autonomous_midrange_giveback_ratio: Annotated[float, Form()] = 0.60,
+    autonomous_min_hold_enabled: Annotated[str | None, Form()] = None,
+    autonomous_min_hold_minutes: Annotated[int, Form()] = 20,
     active_tab: Annotated[str, Form()] = "general",
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> RedirectResponse:
@@ -930,6 +932,11 @@ def update_settings_page(
         raise HTTPException(status_code=400, detail="Invalid Autonomous AI midrange giveback floor: must be 0.1-12.0")
     if not 0.0 <= autonomous_midrange_giveback_ratio <= 1.0:
         raise HTTPException(status_code=400, detail="Invalid Autonomous AI midrange giveback ratio: must be 0.0-1.0")
+    # 1-60 min: the replay tested 10-30 min; an hour is a hard ceiling since
+    # Autonomous AI's own stall exit (25 min) and session cutoff already bound
+    # how long a flat trade can sit.
+    if not 1 <= autonomous_min_hold_minutes <= 60:
+        raise HTTPException(status_code=400, detail="Invalid Autonomous AI minimum hold: must be 1-60 minutes")
     settings = get_or_create_settings(db)
     apply_settings(
         settings,
@@ -945,6 +952,8 @@ def update_settings_page(
         autonomous_midrange_giveback_enabled == "on",
         autonomous_midrange_giveback_floor_percent,
         autonomous_midrange_giveback_ratio,
+        autonomous_min_hold_enabled == "on",
+        autonomous_min_hold_minutes,
     )
     db.commit()
     log_event(db, "BOT", "Settings updated from dashboard")
@@ -1194,6 +1203,8 @@ def apply_settings(
     autonomous_midrange_giveback_enabled: bool = False,
     autonomous_midrange_giveback_floor_percent: float = 2.0,
     autonomous_midrange_giveback_ratio: float = 0.60,
+    autonomous_min_hold_enabled: bool = False,
+    autonomous_min_hold_minutes: int = 20,
 ) -> None:
     settings.square_off_time = square_off_time
     settings.trading_start_time = trading_start_time
@@ -1207,6 +1218,8 @@ def apply_settings(
     settings.autonomous_midrange_giveback_enabled = autonomous_midrange_giveback_enabled
     settings.autonomous_midrange_giveback_floor_percent = autonomous_midrange_giveback_floor_percent
     settings.autonomous_midrange_giveback_ratio = autonomous_midrange_giveback_ratio
+    settings.autonomous_min_hold_enabled = autonomous_min_hold_enabled
+    settings.autonomous_min_hold_minutes = autonomous_min_hold_minutes
 
 
 

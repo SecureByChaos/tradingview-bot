@@ -1952,6 +1952,123 @@ def test_check_exits_does_not_stall_a_trade_that_has_moved(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# check_autonomous_exits -- minimum hold before a model discretion exit
+# (PlatformSettings.autonomous_min_hold_*, 9 Dec 2026)
+# ---------------------------------------------------------------------------
+
+def _enable_min_hold(db, minutes: int = 20) -> None:
+    from app.db_models import PlatformSettings
+    db.add(PlatformSettings(id=1, autonomous_min_hold_enabled=True, autonomous_min_hold_minutes=minutes))
+    db.commit()
+
+
+def _model_exits(module, calls: list):
+    return lambda *a, **k: calls.append(1) or module._RawCall('{"decision": "EXIT", "reasoning": "nervous"}', None, 5.0)
+
+
+def test_min_hold_off_by_default_lets_the_model_exit_early(monkeypatch):
+    import app.ai.autonomous as module
+    monkeypatch.setattr(module, "utc_now", lambda: datetime(2026, 8, 31, 12, 0, tzinfo=IST))
+    db = _make_session()
+    # 5 minutes in.
+    _add_trade_at(db, trade_id="t1", entry_time_utc=datetime(2026, 8, 31, 6, 25, tzinfo=UTC), pnl_percent=-1.0, highest_price=100.5)
+    calls: list = []
+    monkeypatch.setattr(module, "_call_provider", _model_exits(module, calls))
+
+    check_autonomous_exits(db, _make_trade_manager(), _Settings(), (15, 0))
+
+    trade = db.query(StrategyTrade).filter(StrategyTrade.trade_id == "t1").one()
+    assert calls == [1]
+    assert trade.status == TradeStatus.CLOSED
+    assert trade.exit_reason == "AI_DISCRETION_EXIT"
+
+
+def test_min_hold_skips_the_model_inside_the_window(monkeypatch):
+    import app.ai.autonomous as module
+    monkeypatch.setattr(module, "utc_now", lambda: datetime(2026, 8, 31, 12, 0, tzinfo=IST))
+    db = _make_session()
+    _enable_min_hold(db, 20)
+    # 5 minutes in -- inside the 20-minute hold.
+    _add_trade_at(db, trade_id="t1", entry_time_utc=datetime(2026, 8, 31, 6, 25, tzinfo=UTC), pnl_percent=-1.0, highest_price=100.5)
+    calls: list = []
+    monkeypatch.setattr(module, "_call_provider", _model_exits(module, calls))
+
+    check_autonomous_exits(db, _make_trade_manager(), _Settings(), (15, 0))
+
+    trade = db.query(StrategyTrade).filter(StrategyTrade.trade_id == "t1").one()
+    assert calls == []  # model not even asked
+    assert trade.status == TradeStatus.OPEN
+
+
+def test_min_hold_lets_the_model_exit_once_the_window_has_elapsed(monkeypatch):
+    import app.ai.autonomous as module
+    monkeypatch.setattr(module, "utc_now", lambda: datetime(2026, 8, 31, 12, 0, tzinfo=IST))
+    db = _make_session()
+    _enable_min_hold(db, 20)
+    # 22 minutes in -- past the hold, before the 25-minute stall window, and
+    # -6% is outside the stall band anyway.
+    _add_trade_at(db, trade_id="t1", entry_time_utc=datetime(2026, 8, 31, 6, 8, tzinfo=UTC), pnl_percent=-6.0, highest_price=100.5)
+    calls: list = []
+    monkeypatch.setattr(module, "_call_provider", _model_exits(module, calls))
+
+    check_autonomous_exits(db, _make_trade_manager(), _Settings(), (15, 0))
+
+    trade = db.query(StrategyTrade).filter(StrategyTrade.trade_id == "t1").one()
+    assert calls == [1]
+    assert trade.exit_reason == "AI_DISCRETION_EXIT"
+
+
+def test_min_hold_respects_a_custom_hold_length(monkeypatch):
+    import app.ai.autonomous as module
+    monkeypatch.setattr(module, "utc_now", lambda: datetime(2026, 8, 31, 12, 0, tzinfo=IST))
+    db = _make_session()
+    _enable_min_hold(db, 10)
+    # 12 minutes in -- past a 10-minute hold.
+    _add_trade_at(db, trade_id="t1", entry_time_utc=datetime(2026, 8, 31, 6, 18, tzinfo=UTC), pnl_percent=-1.0, highest_price=100.5)
+    calls: list = []
+    monkeypatch.setattr(module, "_call_provider", _model_exits(module, calls))
+
+    check_autonomous_exits(db, _make_trade_manager(), _Settings(), (15, 0))
+
+    assert calls == [1]
+
+
+def test_min_hold_never_blocks_the_session_cutoff(monkeypatch):
+    import app.ai.autonomous as module
+    monkeypatch.setattr(module, "utc_now", lambda: datetime(2026, 8, 31, 15, 0, tzinfo=IST))
+    db = _make_session()
+    _enable_min_hold(db, 20)
+    # Opened 2 minutes before the 15:00 cutoff.
+    _add_trade_at(db, trade_id="t1", entry_time_utc=datetime(2026, 8, 31, 9, 28, tzinfo=UTC), pnl_percent=1.0, highest_price=101.0)
+    monkeypatch.setattr(module, "_call_provider", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model call")))
+
+    check_autonomous_exits(db, _make_trade_manager(), _Settings(), (15, 0))
+
+    trade = db.query(StrategyTrade).filter(StrategyTrade.trade_id == "t1").one()
+    assert trade.status == TradeStatus.CLOSED
+    assert trade.exit_reason == "TIME_EXIT"
+
+
+def test_min_hold_never_blocks_a_deterministic_peak_giveback_exit(monkeypatch):
+    import app.ai.autonomous as module
+    monkeypatch.setattr(module, "utc_now", lambda: datetime(2026, 8, 31, 12, 0, tzinfo=IST))
+    db = _make_session()
+    _enable_min_hold(db, 20)
+    # 5 minutes in, but peaked past the trail activation and gave back past
+    # its width -- the rule-based exit must still fire inside the hold.
+    peak = 100.0 + _PEAK_GIVEBACK_ACTIVATE_PERCENT + _PEAK_GIVEBACK_WIDTH_PERCENT + 5
+    _add_trade_at(db, trade_id="t1", entry_time_utc=datetime(2026, 8, 31, 6, 25, tzinfo=UTC),
+                  pnl_percent=_PEAK_GIVEBACK_ACTIVATE_PERCENT - 1, highest_price=peak)
+    monkeypatch.setattr(module, "_call_provider", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model call")))
+
+    check_autonomous_exits(db, _make_trade_manager(), _Settings(), (15, 0))
+
+    trade = db.query(StrategyTrade).filter(StrategyTrade.trade_id == "t1").one()
+    assert trade.status == TradeStatus.CLOSED
+    assert trade.exit_reason == "AUTONOMOUS_TRAIL_EXIT"
+
+
+# ---------------------------------------------------------------------------
 # check_autonomous_exits -- AUTONOMOUS_STRUCTURAL_EXIT
 # ---------------------------------------------------------------------------
 

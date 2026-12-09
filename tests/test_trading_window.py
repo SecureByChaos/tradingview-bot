@@ -235,6 +235,35 @@ def test_apply_settings_can_enable_autonomous_midrange_giveback_with_custom_floo
     assert settings.autonomous_midrange_giveback_ratio == 0.4
 
 
+def test_apply_settings_defaults_autonomous_min_hold_to_off_with_20_minutes() -> None:
+    settings = PlatformSettings(id=1)
+    apply_settings(settings, "14:30", "10:00", "token", "chat")
+    assert settings.autonomous_min_hold_enabled is False
+    assert settings.autonomous_min_hold_minutes == 20
+
+
+@pytest.mark.parametrize("bad", [0, 61])
+def test_update_settings_page_rejects_autonomous_min_hold_out_of_range(settings_db_session: Session, bad: int) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        update_settings_page(
+            db=settings_db_session, square_off_time="15:15", trading_start_time="09:45",
+            autonomous_min_hold_minutes=bad,
+        )
+    assert exc_info.value.status_code == 400
+
+
+def test_update_settings_page_persists_autonomous_min_hold(settings_db_session: Session) -> None:
+    response = update_settings_page(
+        db=settings_db_session, square_off_time="15:15", trading_start_time="09:45",
+        autonomous_min_hold_enabled="on", autonomous_min_hold_minutes=15,
+    )
+    assert response.status_code == 303
+    settings_db_session.commit()
+    row = settings_db_session.get(PlatformSettings, 1)
+    assert row.autonomous_min_hold_enabled is True
+    assert row.autonomous_min_hold_minutes == 15
+
+
 # ---------------------------------------------------------------------------
 # app.ai.originator: _still_observing / _past_trading_end now take explicit
 # (hour, minute) tuples instead of reading hardcoded module constants.
