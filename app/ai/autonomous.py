@@ -453,7 +453,7 @@ from app.ai.json_utils import extract_json_object
 from app.ai.repository import get_settings
 from app.database import SessionLocal
 from app.db_models import AISettings, IndexConfig, SLMode, StrategyTrade, TradeResult, TradeStatus, TradingMode
-from app.market_context import build_market_context
+from app.market_context import TrendContext, build_market_context, compute_trend_context, format_trend_context
 from app.market_data import (
     BAR_FRESHNESS_SECONDS,
     FIFTEEN_MINUTE,
@@ -637,6 +637,17 @@ Evaluation Protocol:
 
 Do not guess, predict reversals, or anticipate breakouts. If there is any doubt or lack of edge, output NONE.
 
+Day context (shown as "Today so far" and "Multi-day trend" when available): the EMA regime, VWAP, ADX
+and the previous-day levels above are slow readings that describe the session as a whole. After a gap
+below the previous day's low they can all keep reading bearish for hours while price is steadily
+climbing back off today's low -- and the mirror holds after a gap up. Use the day-context lines to check
+whether those slow readings still describe what price is doing NOW: if price is well off today's low,
+up from where it opened, and the last hour is rising, a fresh BUY_PE is fading a recovery rather than
+following a trend (mirror for BUY_CE when price is well off today's high, below the open, and the last
+hour is falling). Treat that as a real reason for NONE, not a footnote. A multi-day trend running
+opposite to your intended direction is a caution that raises your bar, not a veto on its own. Name the
+day-context reading in your reasoning whenever it influenced the decision.
+
 If a "Today's Autonomous AI history on this index" section is shown below, treat it as real
 evidence about how today's session is actually behaving, not just background color: a direction
 that has already lost multiple times today under readings that looked similarly valid on paper
@@ -669,6 +680,7 @@ Evaluation Rules:
    - Adverse Momentum: If spot_vs_vwap contradicts position side (e.g., holding CE but spot broke below VWAP, or holding PE but spot broke above VWAP), EXIT immediately.
    - Recent Reversal: If Recent Price Action (last ~15 minutes) is moving directly against your position side (RISING while holding a PE, or FALLING while holding a CE), treat this as an early signal of the same failure Adverse Momentum protects against, even before the longer VWAP/momentum reading has caught up to it -- weigh it seriously alongside the other exit criteria rather than waiting for a full VWAP contradiction to form.
    - Stop-Loss Hit: If current_pnl_pct <= -stop_loss_pct, EXIT.
+   - Day Context: If the "Today so far" line shows price climbing steadily off today's low with a rising last hour while you hold a PE (or falling off today's high with a falling last hour while you hold a CE), the slow VWAP/momentum readings may not have caught up yet -- weigh it the same way as Recent Reversal.
 
 4. Chop Protection (EXIT):
    - If Market Efficiency (last ~1 hour) reads CHOPPY, treat the session as unreliable for a directional
@@ -887,6 +899,10 @@ class _Features:
     minutes_to_close: int
     chop_efficiency_ratio: float | None = None
     recent_price_change_percent: float | None = None
+    # 9 Dec 2026 -- where spot sits inside today's own range and the last
+    # five sessions' trend (app.market_context.compute_trend_context), from
+    # the same bars_1m already loaded below. Prompt context only.
+    trend_context: TrendContext | None = None
 
 
 def _session_phase(now_ist) -> str:
@@ -1093,6 +1109,7 @@ def _compute_features(
         minutes_to_close=minutes_to_close,
         chop_efficiency_ratio=context.chop_efficiency_ratio,
         recent_price_change_percent=context.recent_price_change_percent,
+        trend_context=compute_trend_context(bars_1m, spot, now_ist.date()),
     )
 
 
@@ -1293,6 +1310,8 @@ def _build_entry_prompt(features: _Features, index_display_name: str, history_te
     )
     recent_label = _recent_momentum_label(features.recent_price_change_percent)
     history_section = f"\n{history_text}\n" if history_text else ""
+    day_context = format_trend_context(features.trend_context)
+    day_section = "".join(f"- {line}\n" for line in day_context.splitlines())
     return (
         "Current Market State:\n"
         f"- Index: {index_display_name}\n"
@@ -1304,6 +1323,7 @@ def _build_entry_prompt(features: _Features, index_display_name: str, history_te
         f"- Recent Price Action (last ~15 min): {recent_text} ({recent_label})\n"
         f"- Proximity to Key Levels: PDH: {dist_to_pdh} | PDL: {dist_to_pdl}\n"
         f"- Session Phase: {features.session_phase} (Time to square-off: {features.minutes_to_close} mins)\n"
+        f"{day_section}"
         f"{history_section}\n"
         "Apply the evaluation rules. Output decision JSON:"
     )
@@ -1336,6 +1356,7 @@ def _build_exit_prompt(trade: StrategyTrade, features: Optional[_Features], now_
         momentum = features.trend_regime
         chop_label = _chop_label(features.chop_efficiency_ratio)
         recent_label = _recent_momentum_label(features.recent_price_change_percent)
+        day_context = format_trend_context(features.trend_context)
     else:
         end_minutes = _TRADING_END[0] * 60 + _TRADING_END[1]
         now_minutes = now_ist.hour * 60 + now_ist.minute
@@ -1344,6 +1365,8 @@ def _build_exit_prompt(trade: StrategyTrade, features: Optional[_Features], now_
         momentum = "UNKNOWN"
         chop_label = "UNKNOWN"
         recent_label = "UNKNOWN"
+        day_context = ""
+    day_section = "".join(f"- {line}\n" for line in day_context.splitlines())
     return (
         "Position Status:\n"
         f"- Index: {trade.index_symbol} ({trade.option_type})\n"
@@ -1356,6 +1379,7 @@ def _build_exit_prompt(trade: StrategyTrade, features: Optional[_Features], now_
         f"- Underlying Momentum: {momentum}\n"
         f"- Market Efficiency (last ~1hr): {chop_label}\n"
         f"- Recent Price Action (last ~15 min): {recent_label}\n"
+        f"{day_section}"
         f"- Defined Risk Boundaries: Hard SL at -{stop_loss_pct}%, Target at +{target_pnl_pct}%\n\n"
         "Apply the evaluation rules. Output decision JSON:"
     )
