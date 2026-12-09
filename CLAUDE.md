@@ -295,6 +295,29 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Autonomous AI minimum hold before a model discretion exit -- admin opt-in, off by default (9 Dec 2026)
+
+**Trigger**: `scripts/quick_exit_replay.py` run for real on the server. ESTIMATE section (index candles x
+fitted elasticity, no theta): holding the 57 sub-10-minute `AI_DISCRETION_EXIT` trades to a minimum of 15/20/30
+min was reliably better at every length -- 20 min best (n=57, 37/20, +2.20%/trade, 90% CI [+0.87, +3.56],
++Rs 20,561); 30 min no better (+Rs 19,241, more stops). EXACT section (real archived premium) covered only
+**3 of 57** -- every November contract had already expired out of Angel's history -- all 3 better held, but
+`[THIN]`. Per the replay's own bar this is NOT validated; shipped anyway as an off-by-default toggle on
+explicit request, same posture as the mid-range giveback caps.
+
+**Implementation**: `PlatformSettings.autonomous_min_hold_enabled` (default off) / `autonomous_min_hold_minutes`
+(default 20, validated 1-60), additive migration, Settings > General section, `/api/settings` parity. Checked in
+`check_autonomous_exits` after every deterministic exit and immediately before the model call: inside the hold the
+model is not asked at all (saves the call). Only `AI_DISCRETION_EXIT` is held back -- the session cutoff/close
+warning, trail, breakeven, stall, structural exits here and the 30s monitor's stop/target/never-confirmed cap/
+giveback caps all still fire inside the window. 9 new tests (6 in `test_autonomous_ai.py`, 3 in
+`test_trading_window.py`). Full suite 1554 passed.
+
+**Validation path**: pull option candles daily (cron, after close) so contracts are archived before expiry, then
+re-run `python -m scripts.quick_exit_replay --db data/trading.db` once EXACT reaches n >= 20. Note the replay's
+population is trades the model closed early, so once this toggle is on, new trades stop producing that population
+-- compare `AI_DISCRETION_EXIT` P&L before/after enabling instead.
+
 ### Quick-exit replay tooling for Autonomous AI -- built, not yet run (8 Dec 2026)
 
 **Trigger**: a 3-month export (1 Sep-8 Dec, 285 closed Autonomous AI trades, net -Rs 23,273) showed 57 trades

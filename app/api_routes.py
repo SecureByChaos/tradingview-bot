@@ -51,6 +51,8 @@ class SettingsPayload(BaseModel):
     autonomous_midrange_giveback_enabled: bool = False
     autonomous_midrange_giveback_floor_percent: float = 2.0
     autonomous_midrange_giveback_ratio: float = 0.60
+    autonomous_min_hold_enabled: bool = False
+    autonomous_min_hold_minutes: int = 20
 
 
 def manager() -> TradeManager:
@@ -404,6 +406,8 @@ def get_settings_api(
             "autonomous_midrange_giveback_enabled",
             "autonomous_midrange_giveback_floor_percent",
             "autonomous_midrange_giveback_ratio",
+            "autonomous_min_hold_enabled",
+            "autonomous_min_hold_minutes",
         ]
     }
 

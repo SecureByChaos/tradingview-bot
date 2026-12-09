@@ -74,6 +74,15 @@
         <div><label class="form-label">Floor %</label><input class="form-control" type="number" step="0.1" min="0.1" max="12" name="autonomous_midrange_giveback_floor_percent" value="{{ settings.autonomous_midrange_giveback_floor_percent }}"><div class="form-text">MFE must clear this before the trail arms. Default 2.0 -- below GIVEBACK_STOP's own 12% floor on purpose, so this mechanism covers what that one can't reach.</div></div>
         <div><label class="form-label">Protect Fraction</label><input class="form-control" type="number" step="0.01" min="0" max="1" name="autonomous_midrange_giveback_ratio" value="{{ settings.autonomous_midrange_giveback_ratio }}"><div class="form-text">Fraction of the peak-to-entry gain protected once armed. Default 0.60 -- looser than GIVEBACK_STOP's validated 0.30 on purpose, since a smaller move has less room before an ordinary pullback would trigger it.</div></div>
       </div>
+      <h5 class="mt-4">Autonomous AI Minimum Hold <span class="badge bg-warning text-dark">Estimate only, not yet confirmed on real premium</span></h5>
+      <div class="form-grid">
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" name="autonomous_min_hold_enabled" id="autonomous_min_hold_enabled" {% if settings.autonomous_min_hold_enabled %}checked{% endif %}>
+          <label class="form-check-label" for="autonomous_min_hold_enabled">Enable Autonomous AI minimum hold</label>
+          <div class="form-text">Stops the model from closing an Autonomous AI trade at its own discretion until it has been open this many minutes. Stop-loss, target, the never-confirmed loss cap, the giveback caps, the session cutoff and the other rule-based exits still fire at any time -- only the model's own EXIT call is held back (and not even asked, saving the API call). Built 9 Dec 2026 from <code>python -m scripts.quick_exit_replay</code>: the 57 trades the model closed within 10 minutes (1 Sep-8 Dec) lost Rs 33,237; held to 20 minutes they would have done reliably better on the index-based ESTIMATE (+2.20%/trade, 90% CI [+0.87, +3.56], about +Rs 20,561). That estimate ignores time decay, and only 3 trades had real option prices for the EXACT check -- re-run the replay once 20+ trades have real prices before treating this as confirmed.</div>
+        </div>
+        <div><label class="form-label">Minimum hold (minutes)</label><input class="form-control" type="number" step="1" min="1" max="60" name="autonomous_min_hold_minutes" value="{{ settings.autonomous_min_hold_minutes }}"><div class="form-text">Default 20 -- the best hold in the replay (15 and 30 were also better than no hold, 30 no better than 20).</div></div>
+      </div>
       <button class="btn btn-primary mt-4" type="submit">Save Settings</button>
     </form>
   </div>
@@ -90,6 +99,8 @@
       {% if settings.autonomous_midrange_giveback_enabled %}<input type="hidden" name="autonomous_midrange_giveback_enabled" value="on">{% endif %}
       <input type="hidden" name="autonomous_midrange_giveback_floor_percent" value="{{ settings.autonomous_midrange_giveback_floor_percent }}">
       <input type="hidden" name="autonomous_midrange_giveback_ratio" value="{{ settings.autonomous_midrange_giveback_ratio }}">
+      {% if settings.autonomous_min_hold_enabled %}<input type="hidden" name="autonomous_min_hold_enabled" value="on">{% endif %}
+      <input type="hidden" name="autonomous_min_hold_minutes" value="{{ settings.autonomous_min_hold_minutes }}">
       <input type="hidden" name="active_tab" value="notifications">
       <h5>Telegram Notifications</h5>
       <div class="form-grid">

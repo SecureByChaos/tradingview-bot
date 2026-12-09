@@ -372,6 +372,11 @@ def _ensure_columns() -> None:
             "autonomous_midrange_giveback_enabled": "ALTER TABLE settings ADD COLUMN autonomous_midrange_giveback_enabled BOOLEAN NOT NULL DEFAULT 0",
             "autonomous_midrange_giveback_floor_percent": "ALTER TABLE settings ADD COLUMN autonomous_midrange_giveback_floor_percent FLOAT NOT NULL DEFAULT 2.0",
             "autonomous_midrange_giveback_ratio": "ALTER TABLE settings ADD COLUMN autonomous_midrange_giveback_ratio FLOAT NOT NULL DEFAULT 0.6",
+            # 9 Dec 2026: Autonomous AI minimum hold before a model discretion
+            # exit -- see PlatformSettings.autonomous_min_hold_enabled. Off by
+            # default, preserving current behaviour.
+            "autonomous_min_hold_enabled": "ALTER TABLE settings ADD COLUMN autonomous_min_hold_enabled BOOLEAN NOT NULL DEFAULT 0",
+            "autonomous_min_hold_minutes": "ALTER TABLE settings ADD COLUMN autonomous_min_hold_minutes INTEGER NOT NULL DEFAULT 20",
         }
         with engine.begin() as connection:
             for column, statement in settings_statements.items():
