@@ -663,3 +663,115 @@ def build_market_context(
         chop_efficiency_ratio=efficiency_ratio,
         recent_price_change_percent=recent_price_change_percent,
     )
+
+
+# ---------------------------------------------------------------------------
+# Day-position and multi-day trend context (9 Dec 2026)
+#
+# Every other reading in this module is slow by design: the EMA stack, ADX,
+# VWAP and the previous-day levels all describe the session as a whole. On 9
+# Dec both indices gapped below the previous day's low, then spent the rest of
+# the session climbing back and closed above their own open -- while every one
+# of those slow readings kept saying "bearish" and Agentic AI kept buying puts
+# into the recovery. Nothing shown to the models said where price sat inside
+# today's own range, which way the last hour had gone, or what the trend over
+# the last week looked like. These two readings fill that gap from bars the
+# callers have already loaded -- no new query, no SmartAPI call. Descriptive
+# context for the prompts only: nothing gates or sizes on them.
+# ---------------------------------------------------------------------------
+
+LAST_HOUR_MINUTES = 60
+MULTI_DAY_SESSIONS = 5
+# A reasoned starting point, not backtested: a move under ~1% across five
+# sessions is ordinary drift for these indices, not a trend worth naming.
+MULTI_DAY_TREND_BAND_PERCENT = 1.0
+
+
+@dataclass
+class TrendContext:
+    day_open: float | None = None
+    day_high: float | None = None
+    day_low: float | None = None
+    change_from_open_percent: float | None = None
+    above_day_low_percent: float | None = None
+    below_day_high_percent: float | None = None
+    last_hour_change_percent: float | None = None
+    prior_closes: list[float] = field(default_factory=list)
+    multi_day_change_percent: float | None = None
+    multi_day_label: str = "UNKNOWN"  # UP / DOWN / SIDEWAYS / UNKNOWN
+    up_sessions: int = 0
+    down_sessions: int = 0
+
+
+def _pct(new: float, base: float) -> float | None:
+    return round((new - base) / base * 100, 2) if base else None
+
+
+def compute_trend_context(bars_1m: list[Bar], spot: float, today: date) -> TrendContext:
+    """Where `spot` sits inside today's own range, how the last hour moved,
+    and the close-to-close trend over the previous MULTI_DAY_SESSIONS
+    sessions (each session's last stored 1-minute close, which after 15:45
+    is the closing-auction close). Fields are None/UNKNOWN when the bars to
+    compute them aren't there -- never a fabricated zero."""
+    out = TrendContext()
+    today_bars = [b for b in bars_1m if b.ts_ist.date() == today]
+    if today_bars and spot:
+        first = today_bars[0]
+        out.day_open = first.open if first.open else first.close
+        highs = [b.high for b in today_bars if b.high] or [spot]
+        lows = [b.low for b in today_bars if b.low] or [spot]
+        out.day_high = max(max(highs), spot)
+        out.day_low = min(min(lows), spot)
+        out.change_from_open_percent = _pct(spot, out.day_open)
+        out.above_day_low_percent = _pct(spot, out.day_low)
+        out.below_day_high_percent = _pct(out.day_high, spot)
+        cutoff = today_bars[-1].ts_ist - timedelta(minutes=LAST_HOUR_MINUTES)
+        earlier = [b for b in today_bars if b.ts_ist <= cutoff]
+        if earlier:
+            out.last_hour_change_percent = _pct(spot, earlier[-1].close)
+
+    last_close_by_day: dict[date, float] = {}
+    for b in bars_1m:
+        d = b.ts_ist.date()
+        if d < today and b.close:
+            last_close_by_day[d] = b.close  # ascending order -> last one wins
+    closes = [last_close_by_day[d] for d in sorted(last_close_by_day)][-MULTI_DAY_SESSIONS:]
+    out.prior_closes = [round(c, 2) for c in closes]
+    if len(closes) >= 2 and spot:
+        out.multi_day_change_percent = _pct(spot, closes[0])
+        series = closes + [spot]
+        out.up_sessions = sum(1 for a, b in zip(series, series[1:]) if b > a)
+        out.down_sessions = sum(1 for a, b in zip(series, series[1:]) if b < a)
+        change = out.multi_day_change_percent or 0.0
+        if change >= MULTI_DAY_TREND_BAND_PERCENT:
+            out.multi_day_label = "UP"
+        elif change <= -MULTI_DAY_TREND_BAND_PERCENT:
+            out.multi_day_label = "DOWN"
+        else:
+            out.multi_day_label = "SIDEWAYS"
+    return out
+
+
+def format_trend_context(tc: TrendContext | None) -> str:
+    """Two plain lines for a model prompt. Empty string when nothing could be
+    computed, so callers omit the section rather than show a blank one."""
+    if tc is None:
+        return ""
+    lines = []
+    if tc.day_open is not None and tc.change_from_open_percent is not None:
+        text = (
+            f"Today so far: opened {tc.day_open:.2f}, now {tc.change_from_open_percent:+.2f}% from the open; "
+            f"day range {tc.day_low:.2f}-{tc.day_high:.2f}, currently {tc.above_day_low_percent:.2f}% above "
+            f"today's low and {tc.below_day_high_percent:.2f}% below today's high"
+        )
+        if tc.last_hour_change_percent is not None:
+            text += f"; last hour {tc.last_hour_change_percent:+.2f}%"
+        lines.append(text + ".")
+    if tc.multi_day_change_percent is not None:
+        closes = ", ".join(f"{c:.2f}" for c in tc.prior_closes)
+        lines.append(
+            f"Multi-day trend: last {len(tc.prior_closes)} session closes (oldest first) {closes}; "
+            f"now {tc.multi_day_change_percent:+.2f}% versus the oldest -- {tc.multi_day_label} "
+            f"({tc.up_sessions} up / {tc.down_sessions} down moves)."
+        )
+    return "\n".join(lines)

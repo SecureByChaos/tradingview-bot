@@ -408,7 +408,7 @@ from app.db_models import (
     TradeStatus,
     TradingMode,
 )
-from app.market_context import build_market_context
+from app.market_context import TrendContext, build_market_context, compute_trend_context, format_trend_context
 from app.market_data import (
     BAR_FRESHNESS_SECONDS,
     FIFTEEN_MINUTE,
@@ -1238,6 +1238,10 @@ class _TechnicalFeatures:
     # via that check's own caution text.
     trend_duration_pct_of_session: Optional[float] = None
     move_extent_atr: Optional[float] = None
+    # 9 Dec 2026 -- today's position inside its own range and the last five
+    # sessions' trend (app.market_context.compute_trend_context), from the
+    # same bars_1m already loaded. Shown in the Technical Agent's prompt.
+    trend_context: Optional[TrendContext] = None
 
 
 def _trend_regime_label(fast_ema: Optional[float], slow_ema: Optional[float]) -> str:
@@ -1357,6 +1361,7 @@ def _compute_technical_features(
         flow=flow,
         trend_duration_pct_of_session=context.trend_duration_pct_of_session,
         move_extent_atr=context.move_extent_atr,
+        trend_context=compute_trend_context(bars_1m, spot, now_ist.date()),
     )
 
 
@@ -1413,6 +1418,17 @@ A CHOPPY efficiency reading or a NEUTRAL/UNKNOWN regime are both reasons to lean
 other reading looks superficially directional -- a single strong-looking number inside an otherwise mixed
 picture is not a clear technical case. Reserve BULLISH/BEARISH for when multiple readings genuinely agree.
 
+Day context (shown as "Today so far" and "Multi-day trend" when available): the EMA regime, VWAP, ADX
+and the previous-day levels above are slow readings that describe the session as a whole. After a gap
+below the previous day's low they can all keep reading bearish for hours while price is steadily
+climbing back off today's low -- and the mirror holds after a gap up. Use the day-context lines to check
+whether those slow readings still describe what price is doing NOW: if price is well off today's low,
+up from where it opened, and the last hour is rising, a BEARISH lean is fading a recovery rather than
+following a trend (mirror for a BULLISH lean when price is well off today's high, below the open, and the last
+hour is falling). Treat that as a real reason to lean NEUTRAL, not a footnote. A multi-day trend running
+opposite to your lean is a caution that raises your bar, not a veto on its own. Name the
+day-context reading in your reasoning whenever it influenced your lean.
+
 Respond with a single valid JSON object only, with no markdown fences or extra text:
 {"lean": "BULLISH" | "BEARISH" | "NEUTRAL", "confidence": 0.0-1.0, "reasoning": "A few direct sentences citing exactly which readings drove this"}"""
 
@@ -1435,6 +1451,7 @@ def _direction_agnostic_trap_context(features: _TechnicalFeatures) -> TrapContex
 def _build_technical_prompt(index_display_name: str, features: _TechnicalFeatures) -> str:
     flow = features.flow
     trap_caution = build_trap_caution_block(evaluate_traps(_direction_agnostic_trap_context(features)))
+    day_context = format_trend_context(features.trend_context)
     return (
         f"Index: {index_display_name}\n"
         f"EMA9/EMA21 regime: {features.trend_regime}"
@@ -1459,6 +1476,7 @@ def _build_technical_prompt(index_display_name: str, features: _TechnicalFeature
         f"Put OI trend near spot: "
         + (f"{flow.put_oi_delta_percent:+.1f}%" if flow and flow.put_oi_delta_percent is not None else "unavailable")
         + "\n"
+        + (f"{day_context}\n" if day_context else "")
         + (f"\n{trap_caution}\n" if trap_caution else "")
         + "\nApply the evaluation rules above and respond with your lean."
     )

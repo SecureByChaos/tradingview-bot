@@ -295,6 +295,35 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Both AI agents now see today's position in its own range and the multi-day trend -- prompt context only (9 Dec 2026)
+
+**Trigger**: 9 Dec, Agentic AI lost -Rs 3,389 on six Bank Nifty/Nifty puts. Both indices opened below the
+previous day's low and then closed *above* their own open (Bank Nifty 64,234 -> 64,296, Nifty 25,924 ->
+25,963), yet every slow reading the agents see (EMA9/21 regime, VWAP, distance to PDH/PDL, ADX) kept saying
+bearish all afternoon. Nothing in either prompt said where price sat inside today's range, which way the last
+hour went, or what the last week's trend was. Checked the 3-month export first: a cooldown after an exit and a
+same-direction-loss block would both have *cost* money (quick same-direction re-entries are Agentic AI's best
+bucket, +Rs 20,804 on 62 trades; trades after 2+ same-direction losses won 82%/58% for Agentic/Autonomous) --
+so the fix is information, not a new gate.
+
+**Implementation**: `app.market_context.compute_trend_context(bars_1m, spot, today)` -> `TrendContext` (today's
+open/high/low, % from open, % above today's low / below today's high, last-hour change, last 5 session closes,
+5-session change with an UP/DOWN/SIDEWAYS label at a +-1% band -- a reasoned starting point, not backtested,
+up/down session counts) and `format_trend_context()` (two plain lines, empty string when nothing computable).
+Built from the `bars_1m` both agents already load (3000 bars ~= 8 sessions) -- no new query, no SmartAPI call.
+Autonomous AI: `_Features.trend_context`, shown in the entry and exit prompts; `SYSTEM_PROMPT_ENTRY` gained a
+"Day context" paragraph (a fresh BUY_PE while price is well off today's low, up from the open and rising over the
+last hour is fading a recovery -- a real reason for NONE; a multi-day trend against the direction raises the bar,
+not a veto), `SYSTEM_PROMPT_EXIT` a matching "Day Context" line under Structural Invalidation. Agentic AI:
+`_TechnicalFeatures.trend_context`, shown in the Technical Agent's prompt, with the same paragraph worded for a
+lean (lean NEUTRAL). Nothing gates or sizes on it; not persisted to the decision logs. 8 tests in
+`tests/test_trend_context.py`; full suite 1561 passed (+1 known wall-clock flake).
+
+**Not deployed.** After deploying, compare both agents' direction calls on gap days before/after -- in
+particular whether the model names the day-context line in its reasoning and declines late same-direction
+entries into a recovery, or just restates it and trades anyway (the same open question every soft caution in
+this project has had).
+
 ### Autonomous AI minimum hold before a model discretion exit -- admin opt-in, off by default (9 Dec 2026)
 
 **Trigger**: `scripts/quick_exit_replay.py` run for real on the server. ESTIMATE section (index candles x
