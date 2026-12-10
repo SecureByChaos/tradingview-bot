@@ -43,6 +43,7 @@ from app.platform import (
     get_agentic_ai_trades,
 )
 from app.ai import agentic as agentic_ai
+from app.ai import agentic_review
 from app.ai import premarket as premarket_briefing
 from sqlalchemy import func, select
 from app.signal_validation import check_market_hours
@@ -298,6 +299,10 @@ def agentic_ai_page(
         {"report": report, "stats": _context_json(report.stats_json)}
         for report in reports.list_reports(db, "AGENTIC_DAILY_LOG")
     ]
+    trade_reviews = [
+        {"report": report, "stats": _context_json(report.stats_json)}
+        for report in reports.list_reports(db, "AGENTIC_TRADE_REVIEW", limit=10)
+    ]
     risk_status = agentic_ai.evaluate_risk_now(db)
     # 28 Nov 2026: app.ai.premarket's once-a-day briefing -- a single cheap
     # read of today's row (or "" before the 08:50 IST job has run yet),
@@ -334,6 +339,7 @@ def agentic_ai_page(
             "net_pnl_amount": performance["kpis"]["net_pnl_amount"],
             "qa_reports": qa_reports,
             "daily_logs": daily_logs,
+            "trade_reviews": trade_reviews,
             "todays_premarket_briefing": todays_premarket_briefing,
             "risk_status": risk_status,
             "size_result": size_result,
@@ -361,6 +367,7 @@ def update_agentic_ai_settings_page(
     api_key: Annotated[str, Form()] = "",
     enabled: Annotated[str | None, Form()] = None,
     flow_confirmation_enabled: Annotated[str | None, Form()] = None,
+    learning_feedback_enabled: Annotated[str | None, Form()] = None,
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> RedirectResponse:
     valid_effort = {"none", "low", "medium", "high", "xhigh", "max"}
@@ -393,6 +400,7 @@ def update_agentic_ai_settings_page(
         "nominal_stop_percent": nominal_stop_percent,
         "nominal_target_percent": nominal_target_percent,
         "flow_confirmation_enabled": flow_confirmation_enabled == "on",
+        "learning_feedback_enabled": learning_feedback_enabled == "on",
     }
     if api_key:
         values["api_key"] = api_key
@@ -427,6 +435,20 @@ def run_agentic_ai_qa_report(
     live data (e.g. AUTONOMOUS_AI, AI_ORIGIN_%, QUICK_SCALP) before this
     strategy has any trade history of its own."""
     agentic_ai.run_qa_report(db, origin_pattern, label)
+    return RedirectResponse("/agentic-ai", status_code=303)
+
+
+@router.post("/agentic-ai/trade-review")
+def run_agentic_ai_trade_review(
+    db: Annotated[Session, Depends(get_db)],
+    report_date: Annotated[str, Form()] = "",
+    _: Annotated[None, Depends(require_admin_page)] = None,
+) -> RedirectResponse:
+    """Runs the post-close trade review on demand -- the same report
+    app.ai.agentic_review.run_trade_review_job generates at 16:10 IST every
+    trading day. Re-running a date replaces that date's earlier review."""
+    parsed = date.fromisoformat(report_date) if report_date else None
+    agentic_review.run_trade_review(db, parsed)
     return RedirectResponse("/agentic-ai", status_code=303)
 
 

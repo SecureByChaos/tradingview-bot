@@ -127,3 +127,16 @@ def test_route_flow_confirmation_gate_round_trips_both_ways():
         flow_confirmation_enabled=None,
     )
     assert get_agentic_settings(db).flow_confirmation_enabled is False
+
+
+def test_route_learning_feedback_round_trips_both_ways():
+    """10 Dec 2026 -- default off, admin can enable and disable it again."""
+    db = _make_session()
+    kwargs = dict(db=db, live_model="", live_reasoning_effort="medium",
+                  qa_model="", qa_reasoning_effort="max", base_url="", timeout_seconds=20)
+    update_agentic_ai_settings_page(**kwargs)
+    assert get_agentic_settings(db).learning_feedback_enabled is False
+    update_agentic_ai_settings_page(**kwargs, learning_feedback_enabled="on")
+    assert get_agentic_settings(db).learning_feedback_enabled is True
+    update_agentic_ai_settings_page(**kwargs, learning_feedback_enabled=None)
+    assert get_agentic_settings(db).learning_feedback_enabled is False

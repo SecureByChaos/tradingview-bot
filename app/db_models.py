@@ -338,6 +338,13 @@ class AgenticAISettings(Base):
     # done unblocked before trusting this live.
     flow_confirmation_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # 10 Dec 2026: show the Orchestrator lessons from the last few post-close
+    # trade reviews (app.ai.agentic_review). Admin opt-in, OFF by default --
+    # the reviews themselves are generated and visible either way; this only
+    # controls whether they reach the live decision prompt. Prompt context
+    # only, never a gate.
+    learning_feedback_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -1099,6 +1106,9 @@ class ReportType:
     # Validated Signal, and this strategy's own AGENTIC_AI bucket) replacing
     # the manual "upload today's export" chat routine. Same AIReport reuse.
     AGENTIC_DAILY_LOG = "AGENTIC_DAILY_LOG"
+    # 10 Dec 2026: app.ai.agentic_review's post-close review -- every Agentic
+    # AI trade compared with the real index chart, plus lessons. Same reuse.
+    AGENTIC_TRADE_REVIEW = "AGENTIC_TRADE_REVIEW"
     # 28 Nov 2026: app.ai.premarket's once-a-day briefing (support/resistance
     # levels + a genuine overnight global-markets headline read), persisted
     # here rather than a new table so Agentic AI's News Agent can read it

@@ -392,6 +392,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.agentic_log import record_entry_decision as record_agentic_decision
+from app.ai.agentic_review import get_recent_lessons_text
 from app.ai.client import AIClient
 from app.ai.json_utils import extract_json_object
 from app.ai.news import classify_severe_event, fetch_market_headlines, format_headlines_for_prompt
@@ -586,7 +587,7 @@ class _QACallResult:
     error: Optional[str]
 
 
-def _call_openai_qa(settings: AgenticAISettings, user_prompt: str) -> _QACallResult:
+def _call_openai_qa(settings: AgenticAISettings, user_prompt: str, system_prompt: Optional[str] = None) -> _QACallResult:
     if not settings.api_key or not settings.qa_model:
         return _QACallResult(None, "Agentic AI QA model/API key not configured.")
     endpoint = (settings.base_url or "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
@@ -597,7 +598,7 @@ def _call_openai_qa(settings: AgenticAISettings, user_prompt: str) -> _QACallRes
             "model": settings.qa_model,
             "reasoning_effort": settings.qa_reasoning_effort,
             "messages": [
-                {"role": "system", "content": _QA_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt or _QA_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
         },
@@ -1808,6 +1809,7 @@ def _build_orchestrator_prompt(
     headlines_text: str = "",
     same_direction_ce_losses: Optional[int] = None,
     same_direction_pe_losses: Optional[int] = None,
+    lessons_text: str = "",
 ) -> str:
     price = figures.get("price")
     change_abs = figures.get("change_abs")
@@ -1833,6 +1835,11 @@ def _build_orchestrator_prompt(
     trap_caution = _same_direction_trap_caution(same_direction_ce_losses, same_direction_pe_losses)
     if trap_caution:
         base += f"\n{trap_caution}\n"
+    # 10 Dec 2026: lessons from recent post-close chart reviews
+    # (app.ai.agentic_review), only when AgenticAISettings.learning_feedback_
+    # enabled is on. Omitted entirely otherwise -- never an empty header.
+    if lessons_text:
+        base += f"\n{lessons_text}\n"
     return base + "\nApply the evaluation rules above and respond with your decision."
 
 
@@ -2152,9 +2159,15 @@ def check_agentic_entry(
     pe_streak = _same_direction_consecutive_losses(db, index.symbol, "BUY_PE")
     news_lean = news_verdict.lean if news_verdict else "NEUTRAL"
 
+    lessons_text = ""
+    if getattr(settings, "learning_feedback_enabled", False):
+        try:
+            lessons_text = get_recent_lessons_text(db, now_ist.date())
+        except Exception:
+            logger.exception("[AGENTIC_AI] %s: could not load recent trade-review lessons", index.symbol)
     user_prompt = _build_orchestrator_prompt(
         index.display_name or index.symbol, figures, technical_verdict, news_verdict, headlines_text,
-        same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak,
+        same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak, lessons_text=lessons_text,
     )
     raw = _call_openai_live(settings, SYSTEM_PROMPT_ORCHESTRATOR, user_prompt)
     if raw.error:

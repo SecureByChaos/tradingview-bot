@@ -8,7 +8,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from zoneinfo import ZoneInfo
 
 from app import reports
-from app.ai import agentic, premarket
+from app.ai import agentic, agentic_review, premarket
 from app.monitor import TradeMonitor
 from app.signal_validation import trading_day_reason
 from app.time_utils import to_ist, utc_now
@@ -330,6 +330,19 @@ def create_scheduler(
         agentic.run_daily_log_job,
         trigger=CronTrigger(day_of_week="mon-fri", hour=16, minute=5, timezone=IST),
         id="agentic-daily-log",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=60,
+    )
+    # 10 Dec 2026: app.ai.agentic_review's post-close trade review -- after
+    # closing-auction-capture (15:45) has stored the day's final candles and
+    # five minutes after agentic-daily-log, so the two report jobs never
+    # open DB sessions / call the QA model at the same instant.
+    scheduler.add_job(
+        agentic_review.run_trade_review_job,
+        trigger=CronTrigger(day_of_week="mon-fri", hour=16, minute=10, timezone=IST),
+        id="agentic-trade-review",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

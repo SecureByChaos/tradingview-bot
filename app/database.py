@@ -340,6 +340,9 @@ def _ensure_columns() -> None:
             # 22 Nov 2026: preserves current behaviour -- DEFAULT 0, so
             # deploying this changes nothing until an admin opts in.
             "flow_confirmation_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN flow_confirmation_enabled BOOLEAN NOT NULL DEFAULT 0",
+            # 10 Dec 2026: DEFAULT 0 -- lessons only reach the live prompt
+            # once an admin opts in.
+            "learning_feedback_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN learning_feedback_enabled BOOLEAN NOT NULL DEFAULT 0",
         }
         with engine.begin() as connection:
             for column, statement in agentic_statements.items():
