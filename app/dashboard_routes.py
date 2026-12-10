@@ -266,6 +266,9 @@ def autonomous_ai_page(
     )
 
 
+_AGENTIC_TABS = {"trades", "reviews", "settings"}
+
+
 @router.get("/agentic-ai", response_class=HTMLResponse)
 def agentic_ai_page(
     request: Request,
@@ -273,6 +276,7 @@ def agentic_ai_page(
     size_entry: float | None = None,
     size_stop: float | None = None,
     size_lot: int | None = None,
+    tab: str = "trades",
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> HTMLResponse:
     """Dedicated page for the new Agentic AI strategy (app.ai.agentic) --
@@ -343,6 +347,10 @@ def agentic_ai_page(
             "todays_premarket_briefing": todays_premarket_briefing,
             "risk_status": risk_status,
             "size_result": size_result,
+            # 10 Dec 2026: the page is split into Trades / Reviews & Reports /
+            # Settings tabs (it had grown to one very long scroll). Every POST
+            # below redirects back to the tab its form lives on.
+            "tab": tab if tab in _AGENTIC_TABS else ("settings" if size_result else "trades"),
             **performance,
         },
     )
@@ -405,7 +413,7 @@ def update_agentic_ai_settings_page(
     if api_key:
         values["api_key"] = api_key
     agentic_ai.update_agentic_settings(db, settings, **values)
-    return RedirectResponse("/agentic-ai", status_code=303)
+    return RedirectResponse("/agentic-ai?tab=settings", status_code=303)
 
 
 @router.post("/agentic-ai/position-size")
@@ -418,7 +426,7 @@ def compute_agentic_ai_position_size(
     """A quick what-if sizing calculator -- compute_position_size() is pure
     and deterministic, so nothing here is persisted; the inputs just ride
     back to the GET route as query params and get recomputed on render."""
-    query = urlencode({"size_entry": entry_price, "size_stop": stop_loss_price, "size_lot": lot_size})
+    query = urlencode({"size_entry": entry_price, "size_stop": stop_loss_price, "size_lot": lot_size, "tab": "settings"})
     return RedirectResponse(f"/agentic-ai?{query}", status_code=303)
 
 
@@ -435,7 +443,7 @@ def run_agentic_ai_qa_report(
     live data (e.g. AUTONOMOUS_AI, AI_ORIGIN_%, QUICK_SCALP) before this
     strategy has any trade history of its own."""
     agentic_ai.run_qa_report(db, origin_pattern, label)
-    return RedirectResponse("/agentic-ai", status_code=303)
+    return RedirectResponse("/agentic-ai?tab=reviews", status_code=303)
 
 
 @router.post("/agentic-ai/trade-review")
@@ -449,7 +457,7 @@ def run_agentic_ai_trade_review(
     trading day. Re-running a date replaces that date's earlier review."""
     parsed = date.fromisoformat(report_date) if report_date else None
     agentic_review.run_trade_review(db, parsed)
-    return RedirectResponse("/agentic-ai", status_code=303)
+    return RedirectResponse("/agentic-ai?tab=reviews", status_code=303)
 
 
 @router.post("/agentic-ai/daily-log")
@@ -464,7 +472,7 @@ def run_agentic_ai_daily_log(
     a specific past date can be backfilled here too."""
     parsed = date.fromisoformat(report_date) if report_date else None
     agentic_ai.run_daily_log(db, parsed)
-    return RedirectResponse("/agentic-ai", status_code=303)
+    return RedirectResponse("/agentic-ai?tab=reviews", status_code=303)
 
 
 @router.get("/history/export")

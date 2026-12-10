@@ -295,6 +295,18 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI page split into tabs to cut scrolling (10 Dec 2026)
+
+**Requested**: "Agentic ai page has too much scrolling." `agentic_ai.html` is now three Bootstrap tabs, same
+pattern as `/settings`: **Trades** (KPIs, open positions, charts, trade table -- the table now scrolls inside a
+560px box), **Reviews & Reports** (Trade Review, Pre-Market Briefing, daily log, QA reports), **Settings**
+(configuration form, risk/sizing gate and calculator). Each report list shows only the newest report; older ones sit
+behind a "Show N older" toggle. `/agentic-ai` takes `?tab=trades|reviews|settings` (anything else -> trades); every
+POST on the page redirects back to its own tab (settings and position-size -> settings, the three report
+generators -> reviews). Template/route only -- no data or trading logic changed. Verified live: all three tabs and
+an invalid value render 200 with the right tab active, the "older" toggle appears with 3 seeded reviews, and the
+redirects carry the right `tab`. Not deployed.
+
 ### Agentic AI post-close trade review -- compares each trade with the real chart, lessons optionally fed back (10 Dec 2026)
 
 **Requested**: "I want agentic ai to learn what went wrong in todays trade by comparing trades with actual charts
