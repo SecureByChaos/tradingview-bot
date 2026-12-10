@@ -295,6 +295,40 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI post-close trade review -- compares each trade with the real chart, lessons optionally fed back (10 Dec 2026)
+
+**Requested**: "I want agentic ai to learn what went wrong in todays trade by comparing trades with actual charts
+and learn in improvise for future trades." Before this, the three agents were stateless calls and the existing
+`AGENTIC_DAILY_LOG` was a stats digest only -- never compared against the chart, never fed back.
+
+**Implementation**: new `app/ai/agentic_review.py`. `review_trade(trade, bars)` (pure) replays a closed trade
+against that day's stored 1-minute index candles: index move while held, best move while held, move in the 30
+minutes after exit, where entry sat in the day's range so far (`chased_extreme` = put in the bottom 15% / call in
+the top 15%). All moves are signed in the trade's favour. A deterministic label from the numbers, not the model:
+`GOOD_TRADE`, `WIN_EXITED_EARLY`, `GAVE_BACK_PROFIT` (MFE >= 2%, closed <= 0), `RIGHT_DIRECTION_BAD_TIMING`,
+`WRONG_DIRECTION`, `NO_CHART_DATA`. `run_trade_review(db, day)` reviews every AGENTIC_AI trade closed that day,
+asks the QA model (via `_call_openai_qa`, which gained an optional `system_prompt`) for 2-4 lessons from those
+facts, template lessons otherwise, and saves an `AIReport` (`ReportType.AGENTIC_TRADE_REVIEW`); re-running a date
+replaces it. New `agentic-trade-review` job at 16:10 IST (after closing-auction-capture and agentic-daily-log), a
+"Trade Review" section and "Run Trade Review Now" button on `/agentic-ai`.
+
+**Feedback, admin opt-in, OFF by default**: `AgenticAISettings.learning_feedback_enabled` (additive migration,
+DEFAULT 0, toggle on the Agentic AI config form). When on, `get_recent_lessons_text(db, today)` summarizes the last
+5 reviews before today (outcome counts, chased-extreme losses, the latest review's lessons) into the Orchestrator's
+prompt. Prompt context only -- nothing gates or sizes on it. A mistake is only called "repeating" once seen on two
+or more separate days, and the block tells the model these are small-sample observations, not rules -- the guard
+against one day's market teaching "never buy puts". All thresholds (0.15% meaningful move, 15% extreme band, 30-min
+post-exit window) are reasoned starting points, not backtested. 14 new tests (12 in `tests/test_agentic_review.py`,
+1 entry-prompt integration, 1 settings round trip); full suite 1576 passed (+1 known wall-clock flake). Verified
+live against a scratch DB: the review page renders the per-trade table and lessons.
+
+**Not deployed.** After deploying, run "Run Trade Review Now" for a past day to confirm real candles exist for it
+(`NO_CHART_DATA` everywhere means the 1-minute archive is missing that day). Leave the feedback toggle off for a
+week or so and read the reviews first; once they look right, turn it on and watch whether the Orchestrator's
+reasoning engages with the lessons (names a past mistake and declines or explains the difference) or just restates
+them -- the same open question every soft caution in this project has had. `label_counts` across reports is the
+data any future hard rule would be backtested on.
+
 ### Both AI agents now see today's position in its own range and the multi-day trend -- prompt context only (9 Dec 2026)
 
 **Trigger**: 9 Dec, Agentic AI lost -Rs 3,389 on six Bank Nifty/Nifty puts. Both indices opened below the

@@ -240,6 +240,18 @@ python -m scripts.collect_option_chain --once --probe</pre>
           {% if settings and settings.flow_confirmation_enabled %}checked{% endif %}>
         <label class="form-check-label" for="flowConfirmationEnabled">Enable Flow Confirmation Gate</label>
       </div>
+      <p class="text-muted mt-3 mb-2" style="font-size:0.9em;">
+        <strong>Learn from past trades.</strong> Every trading day at 16:10 IST each Agentic AI trade is compared
+        with the real index chart (see Trade Review below). When this is on, the Orchestrator is shown a short summary
+        of the last few reviews before it picks a direction -- as context to question a setup that looks like a past
+        mistake, never as a rule or a block. Only a mistake seen on two or more separate days is called "repeating",
+        so one unusual day can't teach it to avoid a direction.
+      </p>
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" name="learning_feedback_enabled" id="learningFeedbackEnabled"
+          {% if settings and settings.learning_feedback_enabled %}checked{% endif %}>
+        <label class="form-check-label" for="learningFeedbackEnabled">Feed trade-review lessons into decisions</label>
+      </div>
     </div>
   </div>
   <button class="btn btn-primary mt-3" type="submit">Save Configuration</button>
@@ -354,4 +366,57 @@ not instead of it, until the numbers here have earned trust.</p>
 </div>
 {% endfor %}
 {% else %}{{ empty_state("No daily logs generated yet.") }}{% endif %}
+
+<div class="section-header"><h4 class="mb-0">Trade Review</h4></div>
+<p class="text-muted mb-2">Runs automatically at 16:10 IST on every trading day. Each closed Agentic AI trade is
+replayed against the real 1-minute index chart: where price sat in the day's range at entry, how the index moved
+while the position was open, and how it moved in the 30 minutes after the exit. The verdict per trade comes from
+those numbers, not from the model's own story.</p>
+<form method="post" action="/agentic-ai/trade-review" class="panel mb-4 d-flex flex-wrap gap-2 align-items-end">
+  <div><label class="form-label">Date <span class="text-muted">(blank = today)</span></label>
+    <input class="form-control" type="date" name="report_date" style="width: 11rem;"></div>
+  <div><button class="btn btn-outline-info" type="submit">Run Trade Review Now</button></div>
+</form>
+
+{% if trade_reviews %}
+{% for row in trade_reviews %}{% set report = row.report %}{% set stats = row.stats %}
+<div class="card bg-dark border-secondary mb-3">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+      <div><strong>{{ report.title }}</strong></div>
+      <div class="small text-muted">
+        Generated {{ report.generated_at|ist }} &middot; Lessons by: {{ report.provider or "-" }}{% if report.model %} ({{ report.model }}){% endif %}
+      </div>
+    </div>
+    {% if stats.lessons %}
+    <ul class="mt-3 mb-2">{% for lesson in stats.lessons %}<li>{{ lesson }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if stats.trades %}
+    <div class="table-responsive">
+    <table class="table table-sm table-dark mb-2">
+      <thead><tr><th>Time</th><th>Index</th><th>Side</th><th>P&amp;L %</th><th>Index while held</th><th>Index 30m after exit</th><th>Range position at entry</th><th>Verdict</th></tr></thead>
+      <tbody>
+      {% for t in stats.trades %}
+      <tr>
+        <td>{{ t.entry_time }}-{{ t.exit_time }}</td>
+        <td>{{ t.index_symbol }}</td>
+        <td>{{ t.signal }}</td>
+        <td class="{{ 'text-success' if (t.pnl_percent or 0) > 0 else 'text-danger' }}">{{ '%+.2f'|format(t.pnl_percent or 0) }}</td>
+        <td>{{ '%+.2f%%'|format(t.index_move_during_hold_percent) if t.index_move_during_hold_percent is not none else '-' }}</td>
+        <td>{{ '%+.2f%%'|format(t.index_move_after_exit_percent) if t.index_move_after_exit_percent is not none else '-' }}</td>
+        <td>{{ '%.0f%%'|format(t.entry_position_in_day_range_percent) if t.entry_position_in_day_range_percent is not none else '-' }}{% if t.chased_extreme %} <span class="badge bg-warning text-dark">at extreme</span>{% endif %}</td>
+        <td><span class="badge {{ 'bg-success' if t.label in ('GOOD_TRADE','WIN_EXITED_EARLY') else 'bg-secondary' if t.label == 'NO_CHART_DATA' else 'bg-danger' }}">{{ t.label|replace('_', ' ')|lower }}</span></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="small text-muted">Index moves are signed in the trade's favour: positive means the index went the way the position needed.</div>
+    {% else %}
+    <p class="mt-3 mb-0">{{ report.summary_text }}</p>
+    {% endif %}
+  </div>
+</div>
+{% endfor %}
+{% else %}{{ empty_state("No trade reviews generated yet.") }}{% endif %}
 {% endblock %}

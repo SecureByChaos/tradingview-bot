@@ -1658,3 +1658,39 @@ def test_check_agentic_entry_logs_unparseable_response(monkeypatch):
     assert len(rows) == 1
     assert rows[0].raw_decision == "ERROR"
     assert rows[0].block_reason == "PARSE_ERROR"
+
+
+def _seed_trade_review(db, day):
+    import json as _json
+    from app.db_models import AIReport, ReportType
+    db.add(AIReport(
+        report_type=ReportType.AGENTIC_TRADE_REVIEW, period_start=day, period_end=day, title="r",
+        summary_text="", provider="dummy", model="",
+        stats_json=_json.dumps({"trade_count": 2, "label_counts": {"WRONG_DIRECTION": 2},
+                                "lessons": ["puts bought at the day's low kept losing"]}),
+    ))
+    db.commit()
+
+
+def test_check_agentic_entry_shows_trade_review_lessons_only_when_enabled(monkeypatch):
+    # 10 Dec 2026 -- app.ai.agentic_review lessons reach the Orchestrator's
+    # prompt only with learning_feedback_enabled on.
+    monkeypatch.setattr(agentic_module, "symmetric_premium_percent", _identity_rescale)
+    captured = []
+
+    def _capture(settings, system_prompt, user_prompt):
+        captured.append(user_prompt)
+        return agentic_module._LiveCallResult('{"decision":"NONE","confidence":0.3,"reasoning":"x"}', None)
+
+    monkeypatch.setattr(agentic_module, "_call_openai_live", _capture)
+    db = _make_db()
+    _seed_trade_review(db, _ist_now().date() - timedelta(days=1))
+    index = _make_index()
+    for enabled in (False, True):
+        check_agentic_entry(
+            db, index, _ist_now(), _make_settings(learning_feedback_enabled=enabled), FakeSmartAPI(),
+            FakeOptionFinder(None), {"NIFTY": {"price": 100.0}},
+            technical_verdict=_AgentVerdict("BEARISH", 0.5, "t"), news_verdict=_AgentVerdict("BEARISH", 0.3, "n"),
+        )
+    assert "puts bought at the day's low kept losing" not in captured[0]
+    assert "puts bought at the day's low kept losing" in captured[1]
