@@ -231,6 +231,9 @@ def _ensure_columns() -> None:
         existing_trade_columns = {column["name"] for column in inspector.get_columns("strategy_trades")}
         trade_statements = {
             "highest_price": "ALTER TABLE strategy_trades ADD COLUMN highest_price FLOAT",
+            "live_entry_quote": "ALTER TABLE strategy_trades ADD COLUMN live_entry_quote FLOAT",
+            "live_exit_quote": "ALTER TABLE strategy_trades ADD COLUMN live_exit_quote FLOAT",
+            "live_fill_status": "ALTER TABLE strategy_trades ADD COLUMN live_fill_status VARCHAR(16)",
             "lowest_price": "ALTER TABLE strategy_trades ADD COLUMN lowest_price FLOAT",
             "trailing_active": "ALTER TABLE strategy_trades ADD COLUMN trailing_active BOOLEAN NOT NULL DEFAULT 0",
             "trailing_stop": "ALTER TABLE strategy_trades ADD COLUMN trailing_stop FLOAT",
@@ -380,6 +383,9 @@ def _ensure_columns() -> None:
             # default, preserving current behaviour.
             "autonomous_min_hold_enabled": "ALTER TABLE settings ADD COLUMN autonomous_min_hold_enabled BOOLEAN NOT NULL DEFAULT 0",
             "autonomous_min_hold_minutes": "ALTER TABLE settings ADD COLUMN autonomous_min_hold_minutes INTEGER NOT NULL DEFAULT 20",
+            "agentic_live_orders_enabled": "ALTER TABLE settings ADD COLUMN agentic_live_orders_enabled BOOLEAN NOT NULL DEFAULT 0",
+            "autonomous_live_orders_enabled": "ALTER TABLE settings ADD COLUMN autonomous_live_orders_enabled BOOLEAN NOT NULL DEFAULT 0",
+            "live_daily_loss_limit_rupees": "ALTER TABLE settings ADD COLUMN live_daily_loss_limit_rupees FLOAT NOT NULL DEFAULT 2000.0",
         }
         with engine.begin() as connection:
             for column, statement in settings_statements.items():

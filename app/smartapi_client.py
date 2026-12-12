@@ -840,5 +840,21 @@ class SmartAPIClient:
             return str(response.get("data", {}).get("orderid") or response.get("orderid"))
         raise SmartAPIError(f"Order placement failed: {response}")
 
+    def get_order_status(self, order_id: str) -> Optional[dict[str, Any]]:
+        """One order's row from Angel's order book, or None when the book
+        doesn't (yet) list it. Read-only. Used by app.live_orders to confirm a
+        real fill -- placeOrder only returns an order id, never a fill price,
+        so without this a live trade's entry/exit price would be the LTP the
+        bot saw, not what the broker actually filled at. Order-book calls are
+        a different rate-limit bucket from the quote family, so no quote
+        throttle here (same as place_market_order)."""
+        response = self._call_with_reauth(self.client.orderBook)
+        if not response or not isinstance(response, dict) or response.get("status") is False:
+            raise SmartAPIError(f"orderBook failed: {response}")
+        for row in response.get("data") or []:
+            if str(row.get("orderid")) == str(order_id):
+                return row
+        return None
+
     def close_position(self, contract: OptionContract, quantity: int) -> Optional[str]:
         return self.place_market_order(contract, "SELL", quantity)

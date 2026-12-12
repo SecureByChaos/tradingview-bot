@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.db_models import SLMode, StrategyConfig, StrategyTrade, StrategyTradeTick, TradeResult, TradeStatus, TradingMode
 from app.models import ExitReason, Signal, WebhookResponse
+from app.live_orders import CONFIRMED_LIVE_ORIGINS, execute_exit
 from app.option_finder import OptionFinder
 from app.platform import get_index_config, get_or_create_settings, log_event, update_strategy_stats_after_close
 from app.signal_validation import check_premium_sanity, check_spot_price_deviation
@@ -911,7 +912,12 @@ class MultiStrategyTradeManager:
     def close_trade(self, db: Session, trade: StrategyTrade, exit_price: float, reason: ExitReason) -> StrategyTrade:
         if trade.status != TradeStatus.OPEN:
             return trade
-        if trade.mode == TradingMode.LIVE:
+        if trade.mode == TradingMode.LIVE and trade.origin in CONFIRMED_LIVE_ORIGINS:
+            # Autonomous AI / Agentic AI: real SELL with fill confirmation;
+            # raises on a rejected order so this close aborts and the trade
+            # stays OPEN for the next monitor tick (see app.live_orders).
+            exit_price = execute_exit(db, trade, self.smartapi, exit_price)
+        elif trade.mode == TradingMode.LIVE:
             from app.models import OptionContract
 
             contract = OptionContract(

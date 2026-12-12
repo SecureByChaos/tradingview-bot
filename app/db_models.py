@@ -179,6 +179,14 @@ class PlatformSettings(Base):
     # still fires inside the hold window exactly as before.
     autonomous_min_hold_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     autonomous_min_hold_minutes: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    # 12 Dec 2026: real-money orders for Autonomous AI / Agentic AI (see
+    # app.live_orders). Both OFF by default -- deploying this changes nothing.
+    # Even when on, an entry goes live only if SMARTAPI_LIVE_TRADING is also on,
+    # the bot is RUNNING, and today's LIVE net P&L for that strategy is above
+    # -live_daily_loss_limit_rupees (after which it falls back to paper).
+    agentic_live_orders_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    autonomous_live_orders_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    live_daily_loss_limit_rupees: Mapped[float] = mapped_column(Float, default=2000.0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
@@ -574,6 +582,16 @@ class StrategyTrade(Base):
     exit_reason: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     entry_order_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     exit_order_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    # 12 Dec 2026, app.live_orders (Autonomous AI / Agentic AI LIVE trades
+    # only; NULL on paper and on every other origin). The *_quote columns are
+    # the LTP the bot saw when it decided, kept next to the broker's real fill
+    # (entry_price/exit_price) so live slippage is measurable per trade.
+    # live_fill_status is FILLED or UNCONFIRMED (entry, then overwritten by the
+    # exit's outcome if that one is UNCONFIRMED) -- UNCONFIRMED rows are the
+    # ones to reconcile against the broker's order book by hand.
+    live_entry_quote: Mapped[float | None] = mapped_column(Float, nullable=True)
+    live_exit_quote: Mapped[float | None] = mapped_column(Float, nullable=True)
+    live_fill_status: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     highest_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     lowest_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     trailing_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

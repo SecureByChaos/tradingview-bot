@@ -198,10 +198,11 @@ and nothing schedules it. What exists:
 
     Market input beyond the above is still deliberately minimal -- see
     the Technical Agent's own narrower-than-Autonomous-AI feature set
-    above. Structurally paper-only, same construction and reasoning as
-    every other experimental strategy in this project: TradingMode.PAPER
-    is hardcoded at open, smartapi.place_market_order is never called
-    anywhere in this module. One position at a time across BOTH indices
+    above. Paper by default. Since 12 Dec 2026 an entry can go LIVE, but
+    only through app.live_orders.execute_entry (admin opt-in +
+    SMARTAPI_LIVE_TRADING + bot RUNNING + a daily live loss limit; always
+    exactly 1 lot, real fill price confirmed) -- this module never calls
+    smartapi.place_market_order itself. One position at a time across BOTH indices
     combined by default (max_concurrent_positions=1, the same global cap
     check_risk_gates() already enforces), not a separate per-index slot
     the way AI Origination works -- same Single Active Position Rule
@@ -423,6 +424,7 @@ from app.market_data import (
     store_bars,
 )
 from app.models import ExitReason, Signal
+from app.live_orders import execute_entry
 from app.option_chain_store import OptionChainSnapshot, recent_snapshots
 from app.platform import get_index_live_figures, get_or_create_settings, list_index_configs, log_event, today_ist
 from app.premium_model import days_to_expiry, symmetric_premium_percent
@@ -1010,9 +1012,9 @@ _MIN_DTE_TO_TRADE = 5
 # calculator, which has no business inflating what a real account could
 # actually size), and the resolved lots are still computed and logged
 # first for audit -- only open_agentic_trade's own floor is raised, and
-# only because this module is structurally paper-only (TradingMode.PAPER
-# hardcoded, no live order path anywhere in this file): there is no real
-# capital this floor could ever put at risk. The realized risk at this
+# only for PAPER trades: a LIVE entry (app.live_orders, 12 Dec 2026) is
+# always exactly 1 real lot and overrides this sizing entirely, so this floor
+# can never put real capital at risk. The realized risk at this
 # minimum can genuinely exceed max_risk_percent_per_trade's own configured
 # ceiling when it fires -- that is the whole point, and it is flagged
 # explicitly in both the log line and the persisted trade's own event
@@ -1911,6 +1913,15 @@ def open_agentic_trade(
         logger.info("[AGENTIC_AI] %s: Declined, LTP came back empty", index.symbol)
         return None
 
+    strategy_name = f"Agentic AI - {index.display_name or index.symbol}"
+    # Paper unless every real-money gate in app.live_orders holds. A LIVE
+    # entry is placed here, before the row exists, and its real fill price
+    # replaces the LTP so stop/target are set off what was actually paid.
+    execution = execute_entry(db, AGENTIC_AI_ORIGIN, smartapi, contract, entry_price, strategy_name)
+    if execution is None:
+        return None  # live order rejected -- no position exists
+    entry_price = execution.entry_price
+
     stop_percent, stop_matched = symmetric_premium_percent(
         settings.nominal_stop_percent, index.symbol, contract.option_type, dte
     )
@@ -1942,8 +1953,11 @@ def open_agentic_trade(
             entry_price, stoploss, contract.lot_size, _MIN_LOTS_PAPER_FLOOR,
         )
     quantity = lots * contract.lot_size
+    if execution.quantity is not None:
+        # LIVE: always exactly the 1 lot that was actually bought, whatever
+        # the risk-based sizing above asked for.
+        lots, quantity, forced_minimum_lot = 1, execution.quantity, False
 
-    strategy_name = f"Agentic AI - {index.display_name or index.symbol}"
     trade = StrategyTrade(
         trade_id=uuid4().hex,
         strategy_name=strategy_name,
@@ -1962,9 +1976,11 @@ def open_agentic_trade(
         stoploss=stoploss,
         target=target,
         entry_time=utc_now(),
-        # Structurally paper-only -- see module docstring. No live order
-        # path exists anywhere in this module.
-        mode=TradingMode.PAPER,
+        # PAPER unless app.live_orders.execute_entry placed a real order.
+        mode=execution.mode,
+        entry_order_id=execution.order_id,
+        live_entry_quote=execution.quote,
+        live_fill_status=execution.fill_status,
         status=TradeStatus.OPEN,
         result=TradeResult.OPEN,
         highest_price=round(entry_price, 2),
@@ -1997,7 +2013,8 @@ def open_agentic_trade(
         "[AGENTIC_AI] opened %s for %s (%s lot(s)%s)",
         signal.value, index.symbol, lots, ", forced minimum" if forced_minimum_lot else "",
     )
-    TelegramService().send(db, f"Trade Opened\n[{strategy_name}] {signal.value}\nEntry: {trade.entry_price}")
+    live_tag = " (LIVE, real money)" if trade.mode == TradingMode.LIVE else ""
+    TelegramService().send(db, f"Trade Opened{live_tag}\n[{strategy_name}] {signal.value}\nEntry: {trade.entry_price}")
     return trade
 
 
