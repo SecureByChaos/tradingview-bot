@@ -337,6 +337,36 @@
       <button class="btn btn-danger" onclick="confirmKill()">KILL SWITCH</button>
       <button class="btn btn-outline-warning" onclick="postAction('/api/reset-daily-lock')">RESET DAILY LOCK</button>
     </div>
+
+    <div class="section-header mt-4"><h5 class="mb-0">Real-Money Orders: Autonomous AI &amp; Agentic AI <span class="badge text-bg-danger">Real money</span></h5></div>
+    <div class="panel">
+      <p class="small mb-2">Off by default. A new entry places a real order only when <strong>all four</strong> hold: the strategy's box below is ticked,
+        the server's <code>SMARTAPI_LIVE_TRADING</code> is on, the bot is RUNNING (the Kill Switch and STOP BOT stop real entries),
+        and that strategy's real-money loss today hasn't reached the daily limit. Otherwise trades stay paper, exactly as now.
+        Live trades are always <strong>1 lot</strong>, and the broker's real fill price is recorded next to the price the bot saw.</p>
+      <div class="metric-grid mb-3">
+        <div class="metric"><div class="label">Server live flag</div><div class="value {{ 'loss' if live_orders.server_flag_on else 'warn' }}">{{ "ON" if live_orders.server_flag_on else "OFF" }}</div></div>
+        <div class="metric"><div class="label">Bot allows trading</div><div class="value">{{ "YES" if live_orders.bot_trading_allowed else "NO" }}</div><div class="small text-secondary">{{ live_orders.bot_reason }}</div></div>
+        <div class="metric"><div class="label">Agentic AI right now</div><div class="value {{ 'loss' if live_orders.agentic_mode[0] == 'LIVE' else '' }}">{{ live_orders.agentic_mode[0] }}</div><div class="small text-secondary">{{ live_orders.agentic_mode[1] }} &middot; live P&amp;L today Rs {{ "%.2f"|format(live_orders.agentic_pnl_today) }}</div></div>
+        <div class="metric"><div class="label">Autonomous AI right now</div><div class="value {{ 'loss' if live_orders.autonomous_mode[0] == 'LIVE' else '' }}">{{ live_orders.autonomous_mode[0] }}</div><div class="small text-secondary">{{ live_orders.autonomous_mode[1] }} &middot; live P&amp;L today Rs {{ "%.2f"|format(live_orders.autonomous_pnl_today) }}</div></div>
+      </div>
+      <form method="post" action="/settings/live-orders" onsubmit="return (!this.agentic_live_orders_enabled.checked && !this.autonomous_live_orders_enabled.checked) || confirm('This allows REAL orders with real money for the ticked strategies. Continue?');">
+        <div class="form-check mb-2">
+          <input class="form-check-input" type="checkbox" name="agentic_live_orders_enabled" id="agenticLive" {% if settings.agentic_live_orders_enabled %}checked{% endif %}>
+          <label class="form-check-label" for="agenticLive">Agentic AI: place real orders</label>
+        </div>
+        <div class="form-check mb-2">
+          <input class="form-check-input" type="checkbox" name="autonomous_live_orders_enabled" id="autonomousLive" {% if settings.autonomous_live_orders_enabled %}checked{% endif %}>
+          <label class="form-check-label" for="autonomousLive">Autonomous AI: place real orders</label>
+        </div>
+        <div class="mb-3" style="max-width:280px">
+          <label class="form-label">Daily real-money loss limit per strategy (Rs)</label>
+          <input class="form-control" type="number" step="100" min="100" max="100000" name="live_daily_loss_limit_rupees" value="{{ '%.0f'|format(settings.live_daily_loss_limit_rupees) }}">
+          <div class="form-text">Once a strategy's closed real trades today lose this much (after costs), its new entries go back to paper until tomorrow. Open positions are still managed and closed normally.</div>
+        </div>
+        <button class="btn btn-danger" type="submit">Save real-money settings</button>
+      </form>
+    </div>
   </div>
 
   <div class="tab-pane fade {% if tab == 'health' %}show active{% endif %}" id="health-pane" role="tabpanel">

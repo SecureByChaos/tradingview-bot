@@ -77,12 +77,14 @@ the only way to actually answer whether this specific construction works --
 read them with the same "not yet enough evidence" discipline as everything
 else in this project.
 
-STRUCTURALLY PAPER-ONLY
+PAPER BY DEFAULT (live path added 12 Dec 2026)
 -------------------------
-Same construction as app.validated_signal: mode is hardcoded to
-TradingMode.PAPER, smartapi.place_market_order is never called anywhere in
-this module. No live path exists to gate, not just one that's off by
-default -- of every experimental strategy in this project, this remains the
+Until 12 Dec 2026 this was structurally paper-only. An entry can now go LIVE,
+but only through app.live_orders.execute_entry: admin opt-in (off by
+default) + SMARTAPI_LIVE_TRADING + bot RUNNING + a daily live loss limit,
+always exactly 1 lot, real fill confirmed. This module still never calls
+smartapi.place_market_order itself. The paragraph below describes the
+original paper-only reasoning -- of every experimental strategy in this project, this remains the
 least validated and the most expensive to run wrong, so it gets the
 strictest treatment. This is also the main reason implementing the document
 "without judgement" is a reasonable choice: the blast radius of a wrong
@@ -468,6 +470,7 @@ from app.market_data import (
 )
 from app.ai.autonomous_log import record_entry_decision
 from app.models import ExitReason, Signal
+from app.live_orders import execute_entry
 from app.option_finder import OptionFinder
 from app.platform import get_index_live_figures, get_or_create_settings, list_index_configs, log_event
 from app.premium_model import days_to_expiry, symmetric_premium_percent
@@ -1434,6 +1437,14 @@ def open_autonomous_trade(
         logger.info("[AUTONOMOUS_AI] %s: Skipped, LTP came back empty", index.symbol)
         return None
 
+    strategy_name = f"Autonomous AI - {index.display_name or index.symbol}"
+    # Paper unless every real-money gate in app.live_orders holds; a LIVE
+    # entry's real fill price replaces the LTP before stop/target are set.
+    execution = execute_entry(db, ORIGIN, smartapi, contract, entry_price, strategy_name)
+    if execution is None:
+        return None  # live order rejected -- no position exists
+    entry_price = execution.entry_price
+
     stop_percent, stop_matched = symmetric_premium_percent(
         _BACKSTOP_STOP_PERCENT_NOMINAL, index.symbol, contract.option_type, dte
     )
@@ -1442,7 +1453,6 @@ def open_autonomous_trade(
     )
     stoploss = round(entry_price * (1 - stop_percent / 100), 2)
     target = round(entry_price * (1 + target_percent / 100), 2)
-    strategy_name = f"Autonomous AI - {index.display_name or index.symbol}"
 
     trade = StrategyTrade(
         trade_id=uuid4().hex,
@@ -1462,9 +1472,11 @@ def open_autonomous_trade(
         stoploss=stoploss,
         target=target,
         entry_time=utc_now(),
-        # Structurally paper-only -- see module docstring. No live order path
-        # exists anywhere in this module.
-        mode=TradingMode.PAPER,
+        # PAPER unless app.live_orders.execute_entry placed a real order.
+        mode=execution.mode,
+        entry_order_id=execution.order_id,
+        live_entry_quote=execution.quote,
+        live_fill_status=execution.fill_status,
         status=TradeStatus.OPEN,
         result=TradeResult.OPEN,
         highest_price=round(entry_price, 2),
@@ -1489,7 +1501,8 @@ def open_autonomous_trade(
         f"[{strategy_name}] Autonomous AI opened {signal.value} @ strike {trade.strike}",
         payload={"trade_id": trade.trade_id, "reasoning": reasoning},
     )
-    TelegramService().send(db, f"Trade Opened\n[{strategy_name}] {signal.value}\nEntry: {trade.entry_price}")
+    live_tag = " (LIVE, real money)" if trade.mode == TradingMode.LIVE else ""
+    TelegramService().send(db, f"Trade Opened{live_tag}\n[{strategy_name}] {signal.value}\nEntry: {trade.entry_price}")
     logger.info("[AUTONOMOUS_AI] %s opened %s for %s", ORIGIN, signal.value, index.symbol)
     return trade
 

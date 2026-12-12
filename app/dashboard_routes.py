@@ -44,6 +44,7 @@ from app.platform import (
 )
 from app.ai import agentic as agentic_ai
 from app.ai import agentic_review
+from app.live_orders import get_live_orders_status
 from app.ai import premarket as premarket_briefing
 from sqlalchemy import func, select
 from app.signal_validation import check_market_hours
@@ -881,6 +882,7 @@ def _settings_context(db: Session, smartapi: object, tab: str) -> dict[str, obje
         "ai_test_result": None,
         "summary": get_dashboard_summary(db, router.trade_manager.get_active_trade()),  # type: ignore[attr-defined]
         "health": get_health_manager().latest(db),  # type: ignore[attr-defined]
+        "live_orders": get_live_orders_status(db, smartapi),
     }
 
 
@@ -895,6 +897,35 @@ def settings_page(
     if tab not in {"general", "notifications", "strategies", "instruments", "ai", "control", "health"}:
         tab = "general"
     return templates.TemplateResponse("settings.html", {"request": request, **_settings_context(db, smartapi, tab)})
+
+
+@router.post("/settings/live-orders")
+def update_live_orders(
+    db: Annotated[Session, Depends(get_db)],
+    agentic_live_orders_enabled: Annotated[str | None, Form()] = None,
+    autonomous_live_orders_enabled: Annotated[str | None, Form()] = None,
+    live_daily_loss_limit_rupees: Annotated[float, Form()] = 2000.0,
+    _: Annotated[None, Depends(require_admin_page)] = None,
+) -> RedirectResponse:
+    """Real-money opt-ins for Autonomous AI / Agentic AI (app.live_orders).
+    Its own small form and route, so saving any other Settings form can never
+    flip these by accident (no hidden-passthrough fields to keep in sync)."""
+    if not 100.0 <= live_daily_loss_limit_rupees <= 100000.0:
+        raise HTTPException(status_code=400, detail="Live daily loss limit must be between Rs 100 and Rs 1,00,000")
+    settings = get_or_create_settings(db)
+    before = (settings.agentic_live_orders_enabled, settings.autonomous_live_orders_enabled)
+    settings.agentic_live_orders_enabled = agentic_live_orders_enabled == "on"
+    settings.autonomous_live_orders_enabled = autonomous_live_orders_enabled == "on"
+    settings.live_daily_loss_limit_rupees = live_daily_loss_limit_rupees
+    db.commit()
+    after = (settings.agentic_live_orders_enabled, settings.autonomous_live_orders_enabled)
+    log_event(
+        db, "LIVE_ORDER",
+        f"Real-money settings saved: Agentic AI {'ON' if after[0] else 'off'}, "
+        f"Autonomous AI {'ON' if after[1] else 'off'}, daily loss limit Rs {live_daily_loss_limit_rupees:.0f}",
+        "WARNING" if after != before else "INFO",
+    )
+    return RedirectResponse("/settings?tab=control", status_code=303)
 
 
 def _parse_hhmm_strict(value: str) -> tuple[int, int] | None:

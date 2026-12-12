@@ -262,6 +262,10 @@ Real orders require **both**:
 `place_market_order` independently no-ops to a `"PAPER_ORDER"` id if the env var is off,
 so a UI checkbox alone can never move real money. Preserve this.
 
+Autonomous AI / Agentic AI (12 Dec 2026) add two more keys on top: the bot must be RUNNING, and a per-strategy daily
+real-money loss limit must not be hit -- see `app/live_orders.py`. Never call `place_market_order` from those
+modules directly; go through `execute_entry`/`execute_exit`.
+
 ## Costs
 
 `profit_loss` is **gross** and must stay that way — historical analysis is anchored to it.
@@ -294,6 +298,40 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 ```
 
 ## Current state / open items
+
+### Real-money order path for Agentic AI and Autonomous AI -- built, OFF by default, not yet used (12 Dec 2026)
+
+**Requested**: "Start building the live order path for Agentic AI and autonomous ai", after confirming neither could place a
+real order at all (both hard-coded `TradingMode.PAPER`). Built ahead of the 230-280-trade readiness target so it is
+ready and tested when that's reached -- **building it is not a decision to go live.**
+
+**New `app/live_orders.py`**, the only place either strategy reaches the broker. An entry goes LIVE only if all four
+hold (`decide_live_mode`): the strategy's own opt-in (`PlatformSettings.agentic_live_orders_enabled` /
+`autonomous_live_orders_enabled`, default off), `SMARTAPI_LIVE_TRADING`, the bot RUNNING with trading allowed (so
+Kill Switch/STOP BOT now stop real entries -- paper entries ignore this, as before), and that strategy's realized
+LIVE net P&L today above `-live_daily_loss_limit_rupees` (default Rs 2,000; once hit, entries fall back to paper for
+the day). Live is always exactly **1 lot** (overrides Agentic AI's risk sizing).
+
+**Fills are confirmed, not assumed**: `place_and_confirm` places a MARKET order then polls the order book
+(`SmartAPIClient.get_order_status`, new, reads `orderBook`) for ~6s. FILLED -> the broker's average price becomes
+entry/exit price, and the LTP the bot saw is kept in new `StrategyTrade.live_entry_quote`/`live_exit_quote`, so live
+slippage is measurable per trade. REJECTED entry -> no trade row; REJECTED exit -> `close_trade` raises, the trade
+stays OPEN and the 30s monitor retries. UNCONFIRMED (accepted, no final status in the window) -> recorded/closed at
+the quote, `live_fill_status='UNCONFIRMED'`, Telegram "CHECK BROKER" alert -- never retried, since a retried exit
+could sell twice. An exit while `SMARTAPI_LIVE_TRADING` was turned off refuses to close the DB row (the real position
+is still open). `close_trade` routes LIVE exits of these two origins only (`CONFIRMED_LIVE_ORIGINS`); rule-based
+SIGNAL live exits are untouched.
+
+UI: a "Real-Money Orders" panel on Settings > Bot Control with its own form/route (`POST /settings/live-orders`, so no
+other Settings form can flip it), showing every gate's current state and why each strategy is PAPER/LIVE right now.
+Additive migrations (3 `settings` columns, 3 `strategy_trades` columns), verified on a pre-migration DB copy.
+21 new tests (`tests/test_live_orders.py`); full suite 1599 passed.
+
+**Not verified against the real broker** -- no SmartAPI credentials or network path here, and the app (correctly)
+refuses to start with `SMARTAPI_LIVE_TRADING` on and no valid login. Order-book field names (`status`,
+`averageprice`, `filledshares`, `text`) come from Angel's documented response and must be confirmed on the first real
+order. Before the first real trade: confirm the account's F&O segment/margin, keep the limit small, and watch the
+first fills' `live_fill_status` and entry_price vs `live_entry_quote`.
 
 ### Agentic AI page split into tabs to cut scrolling (10 Dec 2026)
 
