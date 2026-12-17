@@ -353,6 +353,20 @@ class AgenticAISettings(Base):
     # only, never a gate.
     learning_feedback_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # 17 Dec 2026: two admin-opt-in entry gates, OFF by default, from the
+    # "entered after the move completed" review. post_win_cooldown blocks a
+    # same index + same direction re-entry for N minutes after a WINNING
+    # exit (since 8 Dec those re-entries won 1 of 12 for -Rs 10,453; all-
+    # time 61 trades, -Rs 7,305, CI not yet excluding zero). Re-entry after
+    # a LOSS is deliberately not blocked -- historically one of the most
+    # profitable buckets. chop_gate blocks any entry while the trap
+    # registry's CHOP_WEAK_TREND reads true (ADX < 25 AND last-hour
+    # efficiency < 0.3). Neither is backtested against agentic_ai_logs yet
+    # -- see scripts/agentic_chop_gate_check.py.
+    post_win_cooldown_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    post_win_cooldown_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    chop_gate_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

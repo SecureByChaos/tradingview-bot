@@ -49,6 +49,7 @@ concrete thing to check rather than assuming all three are still live.
 from __future__ import annotations
 
 import logging
+import re
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -207,6 +208,20 @@ _SEVERE_KEYWORDS: list[str] = [
 ]
 
 
+# 17 Dec 2026: whole-word, not substring. A plain substring test made "coup"
+# match "recoup"/"coupon", so an ordinary "Sensex, Nifty recoup early losses"
+# headline could trip the kill switch -- which closes every open Agentic AI
+# position and blocks new entries for as long as the headline stays inside
+# the 90-minute window. On 17 Dec Agentic AI's 09:47 Nifty PE was closed by
+# the kill switch at 09:57 and it opened nothing again until 12:57, the
+# whole morning rally. \b anchors also stop "invasion" matching inside a
+# longer word; multi-word phrases still match across normal spacing.
+_SEVERE_PATTERN = re.compile(
+    r"\b(?:" + "|".join(r"\s+".join(map(re.escape, k.split())) for k in _SEVERE_KEYWORDS) + r")\b",
+    re.IGNORECASE,
+)
+
+
 def classify_severe_event(headlines: list[Headline]) -> tuple[bool, list[str]]:
     """True plus the matching headline titles if ANY recent headline
     contains a severe-event keyword (case-insensitive substring match).
@@ -215,5 +230,5 @@ def classify_severe_event(headlines: list[Headline]) -> tuple[bool, list[str]]:
     crash", "trading halt"), so a substring match is enough to catch it;
     refining this further only matters once a real false positive is
     actually observed, not speculatively now."""
-    matched = [h.title for h in headlines if any(keyword in h.title.lower() for keyword in _SEVERE_KEYWORDS)]
+    matched = [h.title for h in headlines if _SEVERE_PATTERN.search(h.title)]
     return (len(matched) > 0, matched)

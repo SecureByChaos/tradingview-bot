@@ -398,7 +398,13 @@ from app.ai.client import AIClient
 from app.ai.json_utils import extract_json_object
 from app.ai.news import classify_severe_event, fetch_market_headlines, format_headlines_for_prompt
 from app.ai.premarket import get_todays_premarket_briefing_text
-from app.ai.trap_registry import TrapContext, build_trap_caution_block, check_same_direction_repeat_loss, evaluate_traps
+from app.ai.trap_registry import (
+    TrapContext,
+    build_trap_caution_block,
+    check_chop_weak_trend,
+    check_same_direction_repeat_loss,
+    evaluate_traps,
+)
 from app.db_models import (
     AgenticAISettings,
     AIReport,
@@ -2111,6 +2117,60 @@ def _agentic_trap_signals(
     return evaluate_traps(ctx)
 
 
+def _post_win_cooldown_blocks(
+    db: Session, index_symbol: str, action: str, now_ist: datetime, minutes: int,
+) -> tuple[bool, str]:
+    """17 Dec 2026, admin opt-in (AgenticAISettings.post_win_cooldown_
+    enabled). Blocks a new entry when the most recent CLOSED AGENTIC_AI
+    trade on this same index AND same direction was a WIN that exited less
+    than `minutes` ago -- the "entered after the move completed" pattern
+    (since 8 Dec those re-entries won 1 of 12 for -Rs 10,453). Only the
+    most recent same-direction trade counts, and only a WIN: a re-entry
+    after a LOSS was historically one of Agentic AI's best buckets
+    (+Rs 17,292 on 39 trades), which is exactly why the 9 Dec analysis
+    rejected a cooldown after ANY exit. Exit times come back from SQLite
+    tz-naive, so both sides go through to_ist() (CLAUDE.md gotcha)."""
+    last = db.scalars(
+        select(StrategyTrade)
+        .where(
+            StrategyTrade.origin == AGENTIC_AI_ORIGIN,
+            StrategyTrade.index_symbol == index_symbol,
+            StrategyTrade.signal == action,
+            StrategyTrade.status == TradeStatus.CLOSED,
+            StrategyTrade.exit_time.is_not(None),
+        )
+        .order_by(StrategyTrade.exit_time.desc())
+        .limit(1)
+    ).first()
+    if last is None or last.result != TradeResult.WIN:
+        return False, ""
+    exit_ist = to_ist(last.exit_time)
+    now = to_ist(now_ist)
+    if exit_ist is None or now is None:
+        return False, ""
+    elapsed_minutes = (now - exit_ist).total_seconds() / 60.0
+    if 0 <= elapsed_minutes < minutes:
+        return True, (
+            f"last {action} on {index_symbol} was a WIN that closed {elapsed_minutes:.0f} min ago "
+            f"(cooldown {minutes} min)"
+        )
+    return False, ""
+
+
+def _chop_gate_blocks(technical_features: Optional[_TechnicalFeatures]) -> tuple[bool, str]:
+    """17 Dec 2026, admin opt-in (AgenticAISettings.chop_gate_enabled).
+    Turns the trap registry's CHOP_WEAK_TREND caution (ADX < 25 AND the
+    last-hour efficiency ratio < 0.3) from prompt context into a block --
+    the model has been shown it since 7 Dec and repeatedly traded through
+    it anyway (e.g. 17 Dec's 12:57 Nifty BUY_CE at ADX 13 / ER 0.22, full
+    stop). Fails open on missing features, like every trap check: no
+    reading is not a choppy reading."""
+    if technical_features is None:
+        return False, ""
+    signal = check_chop_weak_trend(_direction_agnostic_trap_context(technical_features))
+    return (True, signal.detail) if signal.triggered else (False, "")
+
+
 def check_agentic_entry(
     db: Session,
     index: IndexConfig,
@@ -2246,6 +2306,37 @@ def check_agentic_entry(
                 same_direction_pe_losses=pe_streak, trap_signals=trap_signals,
             )
             return None
+
+    # 17 Dec 2026: two more admin-opt-in post-decision gates, same shape as
+    # the Flow Confirmation Gate above -- checked only once the Orchestrator
+    # has picked a direction, so the persisted row keeps what the model
+    # actually wanted (raw_decision) alongside why it was stopped.
+    late_entry_checks = []
+    if getattr(settings, "post_win_cooldown_enabled", False):
+        late_entry_checks.append((
+            "POST_WIN_COOLDOWN", "post-win re-entry cooldown",
+            _post_win_cooldown_blocks(
+                db, index.symbol, parsed.action, now_ist, int(getattr(settings, "post_win_cooldown_minutes", 30) or 30),
+            ),
+        ))
+    if getattr(settings, "chop_gate_enabled", False):
+        late_entry_checks.append(("CHOP_GATE", "weak-and-choppy block", _chop_gate_blocks(technical_features)))
+    for block_reason, label, (blocked, reason) in late_entry_checks:
+        if not blocked:
+            continue
+        logger.info("[AGENTIC_AI] %s: %s blocked by %s -- %s", index.symbol, parsed.action, label, reason)
+        log_event(
+            db, "AGENTIC_AI", f"[{index.symbol}] {parsed.action} blocked by {label} ({reason})",
+            level="WARNING",
+            payload={"action": parsed.action, "confidence": parsed.confidence, "orchestrator_reasoning": parsed.reasoning},
+        )
+        record_agentic_decision(
+            db, index_symbol=index.symbol, raw_decision=parsed.action, block_reason=block_reason,
+            confidence=parsed.confidence, reasoning=parsed.reasoning, technical_lean=technical_verdict.lean,
+            news_lean=news_lean, features=technical_features, same_direction_ce_losses=ce_streak,
+            same_direction_pe_losses=pe_streak, trap_signals=trap_signals,
+        )
+        return None
 
     trade = open_agentic_trade(
         db, index, parsed.action, parsed.reasoning, settings, smartapi, option_finder,

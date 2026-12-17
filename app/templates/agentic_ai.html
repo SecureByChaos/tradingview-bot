@@ -404,6 +404,33 @@ python -m scripts.collect_option_chain --once --probe</pre>
           {% if settings and settings.learning_feedback_enabled %}checked{% endif %}>
         <label class="form-check-label" for="learningFeedbackEnabled">Feed trade-review lessons into decisions</label>
       </div>
+      <p class="text-muted mt-3 mb-2" style="font-size:0.9em;">
+        <strong>No re-entry right after a win.</strong> Blocks a new trade on the same index in the same direction
+        for the minutes below after a <em>winning</em> exit -- by then the move it just won on has usually played out.
+        Since 8 Dec such re-entries won 1 of 12 for -Rs 10,453 (all-time 61 trades, -Rs 7,305). Re-entry after a
+        <em>loss</em> is never blocked -- historically one of its most profitable situations.
+      </p>
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" name="post_win_cooldown_enabled" id="postWinCooldownEnabled"
+          {% if settings and settings.post_win_cooldown_enabled %}checked{% endif %}>
+        <label class="form-check-label" for="postWinCooldownEnabled">Enable post-win re-entry cooldown</label>
+      </div>
+      <div class="mt-2" style="max-width:220px;">
+        <label class="form-label" for="postWinCooldownMinutes">Cooldown (minutes, 1-240)</label>
+        <input class="form-control" type="number" min="1" max="240" step="1" name="post_win_cooldown_minutes"
+          id="postWinCooldownMinutes" value="{{ settings.post_win_cooldown_minutes if settings else 30 }}">
+      </div>
+      <p class="text-muted mt-3 mb-2" style="font-size:0.9em;">
+        <strong>Weak-and-choppy block.</strong> No new entry while ADX is below 25 <em>and</em> the last hour's
+        efficiency ratio is below 0.3 (the dashboard's "Choppy" reading) at the same time. Today the model only gets
+        this as a warning and often trades anyway. Not yet backtested -- check first on the server with
+        <code>python -m scripts.agentic_chop_gate_check --db data/trading.db</code>.
+      </p>
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" name="chop_gate_enabled" id="chopGateEnabled"
+          {% if settings and settings.chop_gate_enabled %}checked{% endif %}>
+        <label class="form-check-label" for="chopGateEnabled">Enable weak-and-choppy block</label>
+      </div>
     </div>
   </div>
   <button class="btn btn-primary mt-3" type="submit">Save Configuration</button>
