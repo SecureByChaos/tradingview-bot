@@ -346,6 +346,9 @@ def _ensure_columns() -> None:
             # 10 Dec 2026: DEFAULT 0 -- lessons only reach the live prompt
             # once an admin opts in.
             "learning_feedback_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN learning_feedback_enabled BOOLEAN NOT NULL DEFAULT 0",
+            "post_win_cooldown_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN post_win_cooldown_enabled BOOLEAN NOT NULL DEFAULT 0",
+            "post_win_cooldown_minutes": "ALTER TABLE agentic_ai_settings ADD COLUMN post_win_cooldown_minutes INTEGER NOT NULL DEFAULT 30",
+            "chop_gate_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN chop_gate_enabled BOOLEAN NOT NULL DEFAULT 0",
         }
         with engine.begin() as connection:
             for column, statement in agentic_statements.items():

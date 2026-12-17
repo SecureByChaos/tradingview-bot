@@ -140,3 +140,28 @@ def test_route_learning_feedback_round_trips_both_ways():
     assert get_agentic_settings(db).learning_feedback_enabled is True
     update_agentic_ai_settings_page(**kwargs, learning_feedback_enabled=None)
     assert get_agentic_settings(db).learning_feedback_enabled is False
+
+
+def test_route_late_entry_gates_round_trip_and_default_off():
+    """17 Dec 2026 -- post-win cooldown and chop gate both default off;
+    the cooldown minutes persist and are validated 1-240."""
+    db = _make_session()
+    kwargs = dict(db=db, live_model="", live_reasoning_effort="medium",
+                  qa_model="", qa_reasoning_effort="max", base_url="", timeout_seconds=20)
+    update_agentic_ai_settings_page(**kwargs)
+    s = get_agentic_settings(db)
+    assert s.post_win_cooldown_enabled is False
+    assert s.chop_gate_enabled is False
+    assert s.post_win_cooldown_minutes == 30
+    update_agentic_ai_settings_page(
+        **kwargs, post_win_cooldown_enabled="on", post_win_cooldown_minutes=45, chop_gate_enabled="on",
+    )
+    s = get_agentic_settings(db)
+    assert (s.post_win_cooldown_enabled, s.post_win_cooldown_minutes, s.chop_gate_enabled) == (True, 45, True)
+    update_agentic_ai_settings_page(**kwargs)
+    s = get_agentic_settings(db)
+    assert (s.post_win_cooldown_enabled, s.chop_gate_enabled) == (False, False)
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        update_agentic_ai_settings_page(**kwargs, post_win_cooldown_minutes=0)

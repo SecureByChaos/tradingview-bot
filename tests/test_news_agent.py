@@ -272,3 +272,25 @@ def test_classify_severe_event_multiple_matches():
     is_severe, matched = classify_severe_event(headlines)
     assert is_severe is True
     assert len(matched) == 2
+
+
+# 17 Dec 2026: whole-word matching. "coup" used to match inside "recoup" /
+# "coupon", so an ordinary market-recovery headline tripped the kill switch.
+def test_classify_severe_event_ignores_keyword_inside_another_word():
+    headlines = [
+        Headline("Sensex, Nifty recoup early losses; banks lead", "Feed", None),
+        Headline("RBI keeps bond coupon unchanged", "Feed", None),
+    ]
+    assert classify_severe_event(headlines) == (False, [])
+
+
+def test_classify_severe_event_still_matches_whole_word_keyword():
+    headlines = [Headline("Military coup reported; Asian markets slide", "Feed", None)]
+    is_severe, matched = classify_severe_event(headlines)
+    assert is_severe is True
+    assert matched == ["Military coup reported; Asian markets slide"]
+
+
+def test_classify_severe_event_matches_multiword_phrase_with_extra_spacing_and_punctuation():
+    headlines = [Headline("Markets: Flash  Crash! wipes Rs 5 lakh crore", "Feed", None)]
+    assert classify_severe_event(headlines)[0] is True

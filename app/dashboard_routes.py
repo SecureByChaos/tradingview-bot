@@ -377,6 +377,9 @@ def update_agentic_ai_settings_page(
     enabled: Annotated[str | None, Form()] = None,
     flow_confirmation_enabled: Annotated[str | None, Form()] = None,
     learning_feedback_enabled: Annotated[str | None, Form()] = None,
+    post_win_cooldown_enabled: Annotated[str | None, Form()] = None,
+    post_win_cooldown_minutes: Annotated[int, Form()] = 30,
+    chop_gate_enabled: Annotated[str | None, Form()] = None,
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> RedirectResponse:
     valid_effort = {"none", "low", "medium", "high", "xhigh", "max"}
@@ -390,6 +393,7 @@ def update_agentic_ai_settings_page(
         or not (0 < max_capital_deployed_percent <= 100)
         or not (0 < nominal_stop_percent <= 100)
         or not (0 < nominal_target_percent <= 100)
+        or not (1 <= post_win_cooldown_minutes <= 240)
     ):
         raise HTTPException(status_code=400, detail="Invalid Agentic AI risk/sizing configuration")
     settings = agentic_ai.get_agentic_settings(db) or agentic_ai.create_agentic_settings(db, id=1)
@@ -410,6 +414,9 @@ def update_agentic_ai_settings_page(
         "nominal_target_percent": nominal_target_percent,
         "flow_confirmation_enabled": flow_confirmation_enabled == "on",
         "learning_feedback_enabled": learning_feedback_enabled == "on",
+        "post_win_cooldown_enabled": post_win_cooldown_enabled == "on",
+        "post_win_cooldown_minutes": post_win_cooldown_minutes,
+        "chop_gate_enabled": chop_gate_enabled == "on",
     }
     if api_key:
         values["api_key"] = api_key

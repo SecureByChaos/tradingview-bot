@@ -299,6 +299,32 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI late-entry gates (post-win cooldown, weak-and-choppy block) + news kill-switch word-match fix (17 Dec 2026)
+
+**Reported**: "trade taken after move completed", observed over several days. Measured on the uploaded exports
+(206 closed Agentic AI trades): a same index + same direction re-entry within 30 min of a WINNING exit won 1 of 12
+since 8 Dec for -Rs 10,453 (all-time 61 trades, -Rs 7,305, per-trade 90% CI vs the rest [-748, +197] -- not yet
+reliable on full history). Re-entry after a LOSS was the opposite (+Rs 17,292 on 39), which is why 9 Dec rejected a
+cooldown after ANY exit. Second shape: 17 Dec 12:57 Nifty BUY_CE at the day's high with ADX 13 / efficiency 0.22,
+full stop -- the CHOP_WEAK_TREND trap caution the model has been shown since 7 Dec and traded through. Entries
+citing "near the session low/high" were NOT worse, so that is not the gate.
+
+**Built, both admin opt-in, OFF by default** (`AgenticAISettings`, additive migration, Agentic AI > Settings):
+`post_win_cooldown_enabled` / `post_win_cooldown_minutes` (default 30, validated 1-240) -> `_post_win_cooldown_blocks`
+(only the most recent same-index+direction CLOSED trade, only a WIN, exit times through `to_ist()`); and
+`chop_gate_enabled` -> `_chop_gate_blocks`, which reuses `trap_registry.check_chop_weak_trend` (ADX < 25 AND
+efficiency < 0.3) and fails open on missing features. Both are post-decision checks in `check_agentic_entry`, after
+the Flow gate, logged to `agentic_ai_logs` with `block_reason` `POST_WIN_COOLDOWN` / `CHOP_GATE` and the model's own
+`raw_decision`. Apply to paper and live alike. `scripts/agentic_chop_gate_check.py` (read-only, run on the server)
+backtests both against real history -- the chop gate can only use `agentic_ai_logs`, which starts 7 Dec.
+
+**News kill-switch fix (a bug, not a toggle)**: `classify_severe_event` used substring matching, so "coup" matched
+"recoup"/"coupon" -- an ordinary "Sensex, Nifty recoup early losses" headline would close every open Agentic AI
+position and block new entries for as long as it stayed in the 90-minute window. 17 Dec: the 09:47 Nifty PE closed
+by the kill switch at 09:57 and nothing opened until 12:57, the whole morning rally (headline not confirmed --
+check `journalctl ... | grep "kill switch"`). Now a precompiled whole-word, case-insensitive regex over the same
+keyword list. Not deployed.
+
 ### Real-money order path for Agentic AI and Autonomous AI -- built, OFF by default, not yet used (12 Dec 2026)
 
 **Requested**: "Start building the live order path for Agentic AI and autonomous ai", after confirming neither could place a

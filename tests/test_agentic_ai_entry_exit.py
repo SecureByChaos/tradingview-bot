@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -1694,3 +1694,133 @@ def test_check_agentic_entry_shows_trade_review_lessons_only_when_enabled(monkey
         )
     assert "puts bought at the day's low kept losing" not in captured[0]
     assert "puts bought at the day's low kept losing" in captured[1]
+
+
+# ---------------------------------------------------------------------------
+# 17 Dec 2026: post-win re-entry cooldown and weak-and-choppy block
+# ---------------------------------------------------------------------------
+
+
+def _seed_exited_trade(db, signal, result, exit_ist, index_symbol="NIFTY", trade_id=None):
+    # Stored as UTC, exactly as close_trade() writes utc_now() in production.
+    if exit_ist.tzinfo is not None:
+        exit_ist = exit_ist.astimezone(timezone.utc)
+    trade = StrategyTrade(
+        trade_id=trade_id or f"x-{signal}-{result}-{exit_ist.isoformat()}",
+        strategy_name="Agentic AI - Nifty 50", signal=signal, index_symbol=index_symbol,
+        option_type="PE" if signal == "BUY_PE" else "CE", tradingsymbol="X", symboltoken="1",
+        strike=25800, expiry="22DEC2026", quantity=65, entry_price=200.0, current_premium=210.0,
+        target=260.0, stoploss=170.0, entry_time=exit_ist - timedelta(minutes=15), exit_time=exit_ist,
+        origin="AGENTIC_AI", status=TradeStatus.CLOSED, result=result, sl_mode="FIXED",
+    )
+    db.add(trade)
+    db.commit()
+    return trade
+
+
+def test_post_win_cooldown_blocks_same_direction_right_after_a_win():
+    db = _make_db()
+    now = _ist_now(hh=12, mm=22)
+    _seed_exited_trade(db, "BUY_PE", TradeResult.WIN, now - timedelta(minutes=4))
+    blocked, reason = agentic_module._post_win_cooldown_blocks(db, "NIFTY", "BUY_PE", now, 30)
+    assert blocked is True
+    assert "WIN" in reason
+
+
+def test_post_win_cooldown_allows_after_the_window():
+    db = _make_db()
+    now = _ist_now(hh=12, mm=22)
+    _seed_exited_trade(db, "BUY_PE", TradeResult.WIN, now - timedelta(minutes=31))
+    assert agentic_module._post_win_cooldown_blocks(db, "NIFTY", "BUY_PE", now, 30)[0] is False
+
+
+def test_post_win_cooldown_never_blocks_after_a_loss():
+    db = _make_db()
+    now = _ist_now(hh=12, mm=22)
+    _seed_exited_trade(db, "BUY_PE", TradeResult.WIN, now - timedelta(minutes=20))
+    _seed_exited_trade(db, "BUY_PE", TradeResult.LOSS, now - timedelta(minutes=3))
+    assert agentic_module._post_win_cooldown_blocks(db, "NIFTY", "BUY_PE", now, 30)[0] is False
+
+
+def test_post_win_cooldown_is_scoped_to_index_and_direction():
+    db = _make_db()
+    now = _ist_now(hh=12, mm=22)
+    _seed_exited_trade(db, "BUY_PE", TradeResult.WIN, now - timedelta(minutes=5))
+    _seed_exited_trade(db, "BUY_CE", TradeResult.WIN, now - timedelta(minutes=5), index_symbol="BANKNIFTY")
+    assert agentic_module._post_win_cooldown_blocks(db, "NIFTY", "BUY_CE", now, 30)[0] is False
+    assert agentic_module._post_win_cooldown_blocks(db, "BANKNIFTY", "BUY_PE", now, 30)[0] is False
+
+
+def test_post_win_cooldown_handles_tz_naive_stored_exit_time():
+    """SQLite drops tzinfo -- a naive UTC exit_time must still compare correctly."""
+    db = _make_db()
+    now = _ist_now(hh=12, mm=22)
+    exit_utc_naive = (now - timedelta(minutes=10)).astimezone(IST).replace(tzinfo=None) - timedelta(hours=5, minutes=30)
+    _seed_exited_trade(db, "BUY_PE", TradeResult.WIN, exit_utc_naive)
+    db.expire_all()
+    assert agentic_module._post_win_cooldown_blocks(db, "NIFTY", "BUY_PE", now, 30)[0] is True
+
+
+def test_chop_gate_blocks_on_weak_adx_and_choppy_efficiency():
+    blocked, reason = agentic_module._chop_gate_blocks(_make_features(adx=13.0, chop_efficiency_ratio=0.22))
+    assert blocked is True
+    assert "ADX=13.0" in reason
+
+
+def test_chop_gate_needs_both_conditions_and_fails_open():
+    assert agentic_module._chop_gate_blocks(_make_features(adx=30.0, chop_efficiency_ratio=0.1))[0] is False
+    assert agentic_module._chop_gate_blocks(_make_features(adx=15.0, chop_efficiency_ratio=0.5))[0] is False
+    assert agentic_module._chop_gate_blocks(_make_features(adx=15.0, chop_efficiency_ratio=None))[0] is False
+    assert agentic_module._chop_gate_blocks(None)[0] is False
+
+
+def _entry_with(monkeypatch, settings, features, action="BUY_PE", seed=None):
+    monkeypatch.setattr(agentic_module, "symmetric_premium_percent", _identity_rescale)
+    monkeypatch.setattr(
+        agentic_module, "_call_openai_live",
+        lambda *a, **k: agentic_module._LiveCallResult(
+            '{"decision":"%s","confidence":0.66,"reasoning":"lean"}' % action, None),
+    )
+    db = _make_db()
+    now = _ist_now(hh=12, mm=22)
+    if seed:
+        seed(db, now)
+    finder = FakeOptionFinder(_make_contract(lot_size=65))
+    trade = check_agentic_entry(
+        db, _make_index(), now, settings, FakeSmartAPI(price=200.0), finder, {"NIFTY": {"price": 200.0}},
+        technical_verdict=_AgentVerdict("BEARISH", 0.66, "lean"), technical_features=features,
+    )
+    return db, trade, finder
+
+
+def test_entry_blocked_by_post_win_cooldown_when_enabled(monkeypatch):
+    seed = lambda db, now: _seed_exited_trade(db, "BUY_PE", TradeResult.WIN, now - timedelta(minutes=4))
+    db, trade, finder = _entry_with(monkeypatch, _make_settings(post_win_cooldown_enabled=True, post_win_cooldown_minutes=30), _make_features(), seed=seed)
+    assert trade is None
+    assert finder.calls == 0
+    row = db.scalars(select(AgenticAILog)).one()
+    assert (row.raw_decision, row.block_reason) == ("BUY_PE", "POST_WIN_COOLDOWN")
+
+
+def test_entry_not_blocked_by_cooldown_when_disabled(monkeypatch):
+    seed = lambda db, now: _seed_exited_trade(db, "BUY_PE", TradeResult.WIN, now - timedelta(minutes=4))
+    _, trade, _ = _entry_with(monkeypatch, _make_settings(), _make_features(), seed=seed)
+    assert trade is not None
+
+
+def test_entry_blocked_by_chop_gate_when_enabled(monkeypatch):
+    db, trade, finder = _entry_with(
+        monkeypatch, _make_settings(chop_gate_enabled=True), _make_features(adx=13.0, chop_efficiency_ratio=0.22),
+        action="BUY_CE",
+    )
+    assert trade is None
+    assert finder.calls == 0
+    row = db.scalars(select(AgenticAILog)).one()
+    assert (row.raw_decision, row.block_reason) == ("BUY_CE", "CHOP_GATE")
+
+
+def test_entry_not_blocked_by_chop_gate_in_a_clean_trend(monkeypatch):
+    _, trade, _ = _entry_with(
+        monkeypatch, _make_settings(chop_gate_enabled=True), _make_features(adx=30.0, chop_efficiency_ratio=0.6),
+    )
+    assert trade is not None
