@@ -299,6 +299,21 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI entry-stretch check (late entries) -- read-only script, not yet run (18 Dec 2026)
+
+**Asked** how to fix "late entries" after the 213-trade review (44 never-confirmed trades -Rs 68,605, the other
+169 +Rs 82,882). Math on the export first: a pullback entry (buy only after the option dips 1/2/3/5%) loses money
+at every size -- winners take off without dipping, so it skips them (e.g. 2%: 68 winners worth Rs 79,709 missed,
+total ~-Rs 5,900 vs +Rs 14,277). Any skip rule must block bad trades at > ~1.21x the rate it blocks good ones
+(good net / bad loss), and the top 10 winners are ~4x the total net, so blocking big winners is fatal.
+**Built** `scripts/agentic_entry_stretch_check.py`: for each closed AGENTIC_AI trade, from stored 1-minute index
+candles, the index move in the trade's direction over the prior 15/30/60 min (in ATR of same-day 5-min bars, and
+%), position in today's range, and distance back to the nearest level behind entry (open, opening range, previous
+day H/L/C, 30-min swing). Quartile buckets plus a "skip when > X" sweep per measure: bad/good blocked, catch ratio
+vs that bar, net change, big winners blocked, day-resampled 90% CI, per index. No VWAP (index candles have no
+volume). Build a rule (admin opt-in) only if RELIABLY BETTER, beats the bar, blocks no big winner, helps both
+indices.
+
 ### Agentic AI early loss-cut replay -- read-only script, not yet run (18 Dec 2026)
 
 **Asked** after the 213-trade export review (27 Oct-18 Dec, net +Rs 14,277): trades that never reached +1% MFE lost
