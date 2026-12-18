@@ -299,6 +299,19 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI early loss-cut replay -- read-only script, not yet run (18 Dec 2026)
+
+**Asked** after the 213-trade export review (27 Oct-18 Dec, net +Rs 14,277): trades that never reached +1% MFE lost
+Rs 68,605 (44 trades), and AGENTIC_SCRATCH_EXIT (31 trades, -Rs 47,627) fires after MAE is already -3% to -16%. An
+export can't say whether a winner dipped before or after it ran, so the early-cut estimate (5%: +Rs 22,008 saved on
+never-confirmed trades, up to Rs 13,522 of winners at risk) was only a bound. **Built**
+`scripts/agentic_early_cut_replay.py`: walks each closed AGENTIC_AI trade's real `strategy_trade_ticks` in order and
+applies "exit at -X% while the running peak has never been +1%" (default X = 3,4,5,6,8; the rule disarms once the
+trade confirms), recomputing net with `app.trade_costs`. Reports trades cut, real winners given up, rupee change
+overall and per index, and a 90% bootstrap CI resampling whole days. Same shape as Autonomous AI's
+AUTONOMOUS_NEVER_CONFIRMED_STOP. Ship an Agentic version (admin opt-in, origin-scoped) only if a cut level is
+reliably better with >= 20 days; otherwise the scratch rule stays as is.
+
 ### Agentic AI momentum-miss check -- read-only script, not yet run (18 Dec 2026)
 
 **Asked**: "why we didn't trade in momentum", seen 15-17 Dec. The server's `agentic_ai_logs` showed why: through
