@@ -299,6 +299,24 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI momentum-miss check -- read-only script, not yet run (18 Dec 2026)
+
+**Asked**: "why we didn't trade in momentum", seen 15-17 Dec. The server's `agentic_ai_logs` showed why: through
+the 17 Dec 11:30-12:50 Nifty rally every cycle said NONE ("weak ADX, choppy") at 0.82-0.95 confidence with ADX
+15-20; it bought a call once ADX reached 26 at 12:57, near the top. ADX lags, so the agent waits out the start of a
+move and enters at its end -- the same cause as the "entered after the move" complaint. 16 Dec was different: one
+-Rs 3,688 scratch exit at 10:02 tripped Agentic AI's daily loss limit (default 3% of Rs 1 lakh) and nothing else
+opened. 17 Dec 09:57-11:12 was the news kill switch matching "market crash" in a Livemint explainer headline (not
+the "coup"/"recoup" bug, which #151 fixed separately).
+
+**Built** `scripts/agentic_momentum_miss_check.py` (read-only, run on the server). For every logged decision cycle
+it measures the index's % move over the prior 60 min and the next 30/60 min (signed in the prior move's direction)
+from stored 1-minute candles, and among cycles already moving >= 0.25/0.40/0.60% compares the agent's NONEs with the
+cycles where it chose a direction. Bootstrap resamples whole (index, day) sessions, since consecutive cycles share
+most of their forward window. Index direction only -- no premium, theta or costs. Decide whether to loosen the
+low-ADX caution only if NONE-while-moving cycles reliably carried on; a "reversed" or "no reliable direction"
+result means staying out was fine. The 30 Jul 2-year finding (45-min drift has no edge) is the prior to beat.
+
 ### Agentic AI late-entry gates (post-win cooldown, weak-and-choppy block) + news kill-switch word-match fix (17 Dec 2026)
 
 **Reported**: "trade taken after move completed", observed over several days. Measured on the uploaded exports
