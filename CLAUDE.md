@@ -299,6 +299,21 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI wait-for-confirmation check -- read-only script, not yet run (19 Dec 2026)
+
+**Asked** after the 991-trade, 9-strategy export (19 Jun-18 Dec): trades that never reached +1% lost money in every
+strategy (Agentic -Rs 68,605, Autonomous -Rs 73,014, AI Origination -Rs 54,865, Quick Scalp -Rs 25,883), and they go
+wrong at once. The same export showed Agentic AI's +Rs 14,277 is almost all November Bank Nifty calls (+Rs 31,257 on 58);
+everything else -Rs 20,917; per-trade 90% CI [-115, +254]. **Built** `scripts/agentic_confirmation_check.py`: when the
+agent says BUY, wait W = 1/2/3/5 min and enter only if the move continued -- index confirmation (1-minute candles, move
+> 0/0.03/0.05/0.10% in the trade's direction) or premium confirmation (the trade's own ticks >= 0/1/2% above entry).
+Skipped trades lose their net; kept trades are re-priced at the real tick when the wait ended, same exit, costs via
+`app.trade_costs`. Verdict needs BOTH: beats a permutation benchmark (wait W, then skip the same number of trades at
+random, 2,000 draws, p <= 0.05) -- added after a synthetic run showed plain "delta > 0" flags anything when the trades
+lose overall -- AND a day-resampled 90% CI on the delta above zero. Trades closed before the wait ended are reported
+separately, not scored. On random synthetic data the false-positive rate was about 1 row in 28 per seed. Build an
+admin-opt-in entry delay only if a row passes, skips few big winners, and helps both indices.
+
 ### Agentic AI entry-stretch check (late entries) -- read-only script, not yet run (18 Dec 2026)
 
 **Asked** how to fix "late entries" after the 213-trade review (44 never-confirmed trades -Rs 68,605, the other
