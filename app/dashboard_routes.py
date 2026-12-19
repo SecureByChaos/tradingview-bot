@@ -380,6 +380,7 @@ def update_agentic_ai_settings_page(
     post_win_cooldown_enabled: Annotated[str | None, Form()] = None,
     post_win_cooldown_minutes: Annotated[int, Form()] = 30,
     chop_gate_enabled: Annotated[str | None, Form()] = None,
+    nifty_entries_paused: Annotated[str | None, Form()] = None,
     _: Annotated[None, Depends(require_admin_page)] = None,
 ) -> RedirectResponse:
     valid_effort = {"none", "low", "medium", "high", "xhigh", "max"}
@@ -417,6 +418,7 @@ def update_agentic_ai_settings_page(
         "post_win_cooldown_enabled": post_win_cooldown_enabled == "on",
         "post_win_cooldown_minutes": post_win_cooldown_minutes,
         "chop_gate_enabled": chop_gate_enabled == "on",
+        "nifty_entries_paused": nifty_entries_paused == "on",
     }
     if api_key:
         values["api_key"] = api_key

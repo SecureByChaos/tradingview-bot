@@ -431,6 +431,18 @@ python -m scripts.collect_option_chain --once --probe</pre>
           {% if settings and settings.chop_gate_enabled %}checked{% endif %}>
         <label class="form-check-label" for="chopGateEnabled">Enable weak-and-choppy block</label>
       </div>
+      <p class="text-muted mt-3 mb-2" style="font-size:0.9em;">
+        <strong>Pause Nifty.</strong> Stops Agentic AI opening <em>new</em> Nifty trades; Bank Nifty keeps trading.
+        Any open Nifty position is still managed until it exits. Autonomous AI and other strategies are not affected.
+        Over the 6-month export Agentic AI lost on Nifty in every month it traded (calls 30 trades -Rs 10,048,
+        puts 39 trades -Rs 7,796). Bank Nifty's profit is mostly November calls, so pausing Nifty removes a loss;
+        it does not prove Bank Nifty works.
+      </p>
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" name="nifty_entries_paused" id="niftyEntriesPaused"
+          {% if settings and settings.nifty_entries_paused %}checked{% endif %}>
+        <label class="form-check-label" for="niftyEntriesPaused">Pause new Agentic AI entries on Nifty</label>
+      </div>
     </div>
   </div>
   <button class="btn btn-primary mt-3" type="submit">Save Configuration</button>

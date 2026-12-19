@@ -165,3 +165,17 @@ def test_route_late_entry_gates_round_trip_and_default_off():
 
     with pytest.raises(HTTPException):
         update_agentic_ai_settings_page(**kwargs, post_win_cooldown_minutes=0)
+
+
+def test_route_nifty_pause_round_trips_and_defaults_to_trading():
+    """19 Dec 2026 -- a save without the field (or a first save) leaves
+    Nifty trading; the checkbox pauses it and unchecking resumes it."""
+    db = _make_session()
+    kwargs = dict(db=db, live_model="", live_reasoning_effort="medium",
+                  qa_model="", qa_reasoning_effort="max", base_url="", timeout_seconds=20)
+    update_agentic_ai_settings_page(**kwargs)
+    assert get_agentic_settings(db).nifty_entries_paused is False
+    update_agentic_ai_settings_page(**kwargs, nifty_entries_paused="on")
+    assert get_agentic_settings(db).nifty_entries_paused is True
+    update_agentic_ai_settings_page(**kwargs)
+    assert get_agentic_settings(db).nifty_entries_paused is False

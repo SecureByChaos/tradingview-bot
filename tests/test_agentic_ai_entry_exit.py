@@ -1824,3 +1824,85 @@ def test_entry_not_blocked_by_chop_gate_in_a_clean_trend(monkeypatch):
         monkeypatch, _make_settings(chop_gate_enabled=True), _make_features(adx=30.0, chop_efficiency_ratio=0.6),
     )
     assert trade is not None
+
+
+# ---------------------------------------------------------------------------
+# 19 Dec 2026 -- Nifty pause switch (AgenticAISettings.nifty_entries_paused)
+# ---------------------------------------------------------------------------
+
+
+def test_entry_skipped_on_nifty_when_paused_before_any_model_call(monkeypatch):
+    def _explode(*_a, **_k):
+        raise AssertionError("model must not be called while Nifty is paused")
+
+    monkeypatch.setattr(agentic_module, "_call_openai_live", _explode)
+    db = _make_db()
+    finder = FakeOptionFinder(_make_contract())
+    trade = check_agentic_entry(
+        db, _make_index(), _ist_now(hh=12, mm=0), _make_settings(nifty_entries_paused=True),
+        FakeSmartAPI(price=200.0), finder, {"NIFTY": {"price": 200.0}},
+        technical_verdict=_AgentVerdict("BEARISH", 0.66, "lean"), technical_features=_make_features(),
+    )
+    assert trade is None
+    assert finder.calls == 0
+    assert db.scalars(select(AgenticAILog)).first() is None
+
+
+def test_nifty_pause_does_not_affect_bank_nifty(monkeypatch):
+    monkeypatch.setattr(agentic_module, "symmetric_premium_percent", _identity_rescale)
+    monkeypatch.setattr(
+        agentic_module, "_call_openai_live",
+        lambda *a, **k: agentic_module._LiveCallResult('{"decision":"BUY_PE","confidence":0.7,"reasoning":"x"}', None),
+    )
+    db = _make_db()
+    index = _make_index(symbol="BANKNIFTY", spot_token="99926009")
+    trade = check_agentic_entry(
+        db, index, _ist_now(hh=12, mm=0), _make_settings(nifty_entries_paused=True),
+        FakeSmartAPI(price=200.0), FakeOptionFinder(_make_contract()), {"BANKNIFTY": {"price": 200.0}},
+        technical_verdict=_AgentVerdict("BEARISH", 0.7, "lean"), technical_features=_make_features(),
+    )
+    assert trade is not None
+
+
+def test_nifty_entries_open_by_default(monkeypatch):
+    _, trade, _ = _entry_with(monkeypatch, _make_settings(), _make_features())
+    assert trade is not None
+
+
+def _run_with_paused_nifty(monkeypatch, db):
+    """Runs one real cycle with every network/model call stubbed, returning
+    which indexes got a Technical-features compute and an entry check."""
+    _freeze_clock(monkeypatch, 12, 0)
+    monkeypatch.setattr(agentic_module, "check_market_hours", lambda _now: None)
+    monkeypatch.setattr(agentic_module, "fetch_market_headlines", lambda *a, **k: [])
+    monkeypatch.setattr(agentic_module, "get_todays_premarket_briefing_text", lambda *a, **k: "")
+    monkeypatch.setattr(agentic_module, "get_news_verdict", lambda *a, **k: _AgentVerdict("NEUTRAL", None, "n"))
+    monkeypatch.setattr(agentic_module, "get_technical_verdict", lambda *a, **k: _AgentVerdict("BEARISH", 0.6, "t"))
+    monkeypatch.setattr(
+        agentic_module, "get_index_live_figures",
+        lambda *a, **k: [{"symbol": "NIFTY", "price": 22500.0}, {"symbol": "BANKNIFTY", "price": 50000.0}],
+    )
+    computed, entered = [], []
+    monkeypatch.setattr(
+        agentic_module, "_compute_technical_features",
+        lambda _s, index, *a, **k: computed.append(index.symbol) or _make_features(),
+    )
+    monkeypatch.setattr(agentic_module, "check_agentic_exits", lambda *a, **k: None)
+    monkeypatch.setattr(agentic_module, "check_agentic_entry", lambda _s, index, *a, **k: entered.append(index.symbol))
+    db.add_all([_make_index(), _make_index(symbol="BANKNIFTY", spot_token="99926009")])
+    db.add(_make_settings(nifty_entries_paused=True))
+    db.commit()
+    run_agentic_entry_exit_checks(FakeSmartAPI(), FakeOptionFinder(None), _make_trade_manager(), None, db)
+    return computed, entered
+
+
+def test_run_skips_technical_call_for_paused_nifty_with_nothing_open(monkeypatch):
+    computed, _ = _run_with_paused_nifty(monkeypatch, _make_db())
+    assert computed == ["BANKNIFTY"]
+
+
+def test_run_still_computes_technical_for_paused_nifty_with_an_open_position(monkeypatch):
+    db = _make_db()
+    _seed_trade(db, "open-nifty", "AGENTIC_AI")
+    computed, _ = _run_with_paused_nifty(monkeypatch, db)
+    assert sorted(computed) == ["BANKNIFTY", "NIFTY"]
