@@ -299,7 +299,20 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
-### Agentic AI wait-for-confirmation check -- read-only script, not yet run (19 Dec 2026)
+### Agentic AI "Pause Nifty" switch -- admin opt-in, off by default (19 Dec 2026)
+
+**Asked** after the confirmation check (below) failed: every rule was positive on Nifty and negative on Bank Nifty,
+which only reflects Agentic AI losing on Nifty (6-month export: Nifty CE 30 trades -Rs 10,048, Nifty PE 39 trades
+-Rs 7,796, negative in Oct, Nov and Dec). **Built** `AgenticAISettings.nifty_entries_paused` (additive migration,
+DEFAULT 0, so deploying changes nothing) with a switch on Agentic AI > Settings. Phrased as "paused" rather than
+"enabled" so a form or caller that omits the field can never silently stop Nifty. When on: `check_agentic_entry`
+returns before any model call for `NIFTY` (not logged to `agentic_ai_logs`, same as the other no-direction skips),
+and `run_agentic_entry_exit_checks` skips that index's Technical Agent call unless an Agentic Nifty position is open
+(the verdict still feeds its exit check). Exits, Bank Nifty, Autonomous AI and every other strategy are untouched.
+Caution: Bank Nifty's profit is mostly November calls -- pausing Nifty removes a consistent loss, it does not prove
+Bank Nifty works. Not deployed.
+
+### Agentic AI wait-for-confirmation check -- read-only script, run, NOT SUPPORTED (19 Dec 2026)
 
 **Asked** after the 991-trade, 9-strategy export (19 Jun-18 Dec): trades that never reached +1% lost money in every
 strategy (Agentic -Rs 68,605, Autonomous -Rs 73,014, AI Origination -Rs 54,865, Quick Scalp -Rs 25,883), and they go
@@ -313,6 +326,10 @@ random, 2,000 draws, p <= 0.05) -- added after a synthetic run showed plain "del
 lose overall -- AND a day-resampled 90% CI on the delta above zero. Trades closed before the wait ended are reported
 separately, not scored. On random synthetic data the false-positive rate was about 1 row in 28 per seed. Build an
 admin-opt-in entry delay only if a row passes, skips few big winners, and helps both indices.
+**Run on the server, 19 Dec: no row passes** -- all 28 read "no better than random skip"; premium wait 5 min X=0
+reliably loses (-Rs 33,224, CI [-66,364, -1,117]). Waiting costs Rs 150 (1 min) to Rs 1,500 (5 min) per kept trade
+and even the mildest rule skips 14 of 31 big winners. Every row was positive on Nifty and negative on Bank Nifty
+(see the Pause Nifty entry above). Entry delay dropped.
 
 ### Agentic AI entry-stretch check (late entries) -- read-only script, not yet run (18 Dec 2026)
 

@@ -2171,6 +2171,12 @@ def _chop_gate_blocks(technical_features: Optional[_TechnicalFeatures]) -> tuple
     return (True, signal.detail) if signal.triggered else (False, "")
 
 
+def _entries_paused_for_index(settings: AgenticAISettings, index_symbol: str) -> bool:
+    """19 Dec 2026: admin switch (AgenticAISettings.nifty_entries_paused).
+    Blocks NEW entries on Nifty only; exits are never affected."""
+    return index_symbol == "NIFTY" and bool(getattr(settings, "nifty_entries_paused", False))
+
+
 def check_agentic_entry(
     db: Session,
     index: IndexConfig,
@@ -2203,6 +2209,12 @@ def check_agentic_entry(
     is passed straight through to the Orchestrator's prompt regardless."""
     if is_severe:
         logger.info("[AGENTIC_AI] %s: Entry blocked -- severe-event news kill switch is active", index.symbol)
+        return None
+
+    # Checked before any model call, like the other "no direction was ever
+    # considered" skips, so it is not written to agentic_ai_logs either.
+    if _entries_paused_for_index(settings, index.symbol):
+        logger.info("[AGENTIC_AI] %s: Entry skipped -- Nifty paused (Agentic AI > Settings)", index.symbol)
         return None
 
     if _has_open_agentic_trade(db, index.symbol):
@@ -2543,6 +2555,11 @@ def run_agentic_entry_exit_checks(
             for index in indexes:
                 figures = figures_by_symbol.get(index.symbol)
                 if not figures or figures.get("price") is None:
+                    continue
+                # A paused index with nothing open needs no Technical verdict
+                # (no entry possible, no exit to manage) -- skip the LLM call.
+                # With an open position the verdict still feeds its exit check.
+                if _entries_paused_for_index(settings, index.symbol) and not _has_open_agentic_trade(session, index.symbol):
                     continue
                 features = _compute_technical_features(
                     session, index, figures["price"], now_ist, smartapi, option_finder,

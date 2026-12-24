@@ -366,6 +366,15 @@ class AgenticAISettings(Base):
     post_win_cooldown_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     post_win_cooldown_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     chop_gate_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # 19 Dec 2026: admin switch to stop NEW Agentic AI entries on Nifty only.
+    # Phrased as "paused" (default False) rather than "enabled" (default
+    # True) so a form or caller that omits the field can never silently
+    # turn Nifty off. From the 6-month export: Agentic AI on Nifty lost in
+    # all three months it traded (CE 30 trades -Rs 10,048, PE 39 trades
+    # -Rs 7,796); Bank Nifty was positive, mostly from November calls. Open
+    # Nifty positions are still managed to exit; Autonomous AI and every
+    # other strategy are unaffected.
+    nifty_entries_paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
