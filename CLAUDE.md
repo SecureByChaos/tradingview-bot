@@ -299,6 +299,27 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI skip-rule backtest -- run on 254 trades, only "Bank Nifty only" passes (24 Dec 2026)
+
+**Asked**: "what is wrong with Agentic AI trade logic", then "build it and backtest it". Review of 254 closed trades
+(27 Oct-23 Dec, net +Rs 10,443): 48 trades closed by AGENTIC_SCRATCH_EXIT or STOPLOSS lost Rs 86,578 (9 in 10 never
+reached +1% MFE), the other 206 made +Rs 97,020; costs Rs 22,190 against gross Rs 32,632; only Bank Nifty calls make
+money all-time (+Rs 36,547 on 88). **Built** `scripts/agentic_rule_check.py`: reads the Trade History CSV export(s),
+replays closed AGENTIC_AI trades in order, and scores 26 skip rules (post-win cooldown 15-60 min mirroring
+`_post_win_cooldown_blocks`, no entries from 12:00-14:00, no entries before 10:00/10:30, confidence floors 0.65-0.80,
+skip Nifty, skip Bank Nifty puts, max 2-6 trades per index per day, stop after 2/3 losses, three combos). Rules that
+look at earlier trades only see trades the rule kept. A rule passes only if delta > 0, it beats random skipping of the
+same count (p <= 0.05), the day-resampled 90% CI is above zero, AND it helps in both chronological halves.
+
+**Result (run here on the uploaded exports)**: only **skip Nifty** passes -- +Rs 19,663, p 0.03, CI [+6,054,
++33,223], +Rs 9,828 / +Rs 9,835 by half, blocks 3 of 25 big winners. That is the switch merged as #157. The post-win
+cooldown (the 17 Dec toggle) **fails**: it helped in the second half (+Rs 18-20k) but cost Rs 9-14k in the first,
+because November's winners re-entered and won again. Afternoon cutoffs are positive in both halves but no better
+than random (12:30: +Rs 13,109, p 0.09; 13:00: +Rs 11,108, p 0.12, CI [-1,926, +25,173]) -- worth re-running, not
+shipping. Confidence floors, trade caps and loss-streak stops cost money or fail. Caveat: a blocked trade is removed,
+not replaced. Even Bank Nifty alone is negative since 8 Dec (calls +Rs 7,246, puts -Rs 13,528), so the switch cuts
+losses but does not by itself make December profitable.
+
 ### Agentic AI "Pause Nifty" switch -- admin opt-in, off by default (19 Dec 2026)
 
 **Asked** after the confirmation check (below) failed: every rule was positive on Nifty and negative on Bank Nifty,
