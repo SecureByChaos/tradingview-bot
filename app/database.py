@@ -351,6 +351,10 @@ def _ensure_columns() -> None:
             "chop_gate_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN chop_gate_enabled BOOLEAN NOT NULL DEFAULT 0",
             # 19 Dec 2026: DEFAULT 0 -- Nifty keeps trading until an admin pauses it.
             "nifty_entries_paused": "ALTER TABLE agentic_ai_settings ADD COLUMN nifty_entries_paused BOOLEAN NOT NULL DEFAULT 0",
+            # 24 Dec 2026: both DEFAULT 0 -- nothing is logged and no shadow
+            # runs until an admin ticks them on Agentic AI > Settings.
+            "prompt_logging_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN prompt_logging_enabled BOOLEAN NOT NULL DEFAULT 0",
+            "shadow_prompts_enabled": "ALTER TABLE agentic_ai_settings ADD COLUMN shadow_prompts_enabled BOOLEAN NOT NULL DEFAULT 0",
         }
         with engine.begin() as connection:
             for column, statement in agentic_statements.items():
