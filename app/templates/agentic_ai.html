@@ -443,6 +443,24 @@ python -m scripts.collect_option_chain --once --probe</pre>
           {% if settings and settings.nifty_entries_paused %}checked{% endif %}>
         <label class="form-check-label" for="niftyEntriesPaused">Pause new Agentic AI entries on Nifty</label>
       </div>
+      <p class="text-muted mt-3 mb-2" style="font-size:0.9em;">
+        <strong>Prompt comparison (paper only).</strong> <em>Save prompts</em> records every prompt Agentic AI sends to
+        the model, the reply, and the token count, so the daily model cost can be measured. <em>Shadow run</em> also
+        asks the rewritten entry and exit prompts each cycle and keeps their would-be trades in a separate table with a
+        simulated P&amp;L -- no orders, and the current prompts still make every real decision. It adds about one model
+        call per cycle, plus one per open shadow position. Compare with
+        <code>python -m scripts.agentic_shadow_report --db data/trading.db</code>.
+      </p>
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" name="prompt_logging_enabled" id="promptLoggingEnabled"
+          {% if settings and settings.prompt_logging_enabled %}checked{% endif %}>
+        <label class="form-check-label" for="promptLoggingEnabled">Save every Agentic AI prompt and reply</label>
+      </div>
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" name="shadow_prompts_enabled" id="shadowPromptsEnabled"
+          {% if settings and settings.shadow_prompts_enabled %}checked{% endif %}>
+        <label class="form-check-label" for="shadowPromptsEnabled">Run the rewritten prompts as a paper-only shadow</label>
+      </div>
     </div>
   </div>
   <button class="btn btn-primary mt-3" type="submit">Save Configuration</button>

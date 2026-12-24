@@ -393,6 +393,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.agentic_log import record_entry_decision as record_agentic_decision
+from app.ai.agentic_prompt_log import attach_trade, call_label, prompt_log_cycle, record_call
 from app.ai.agentic_review import get_recent_lessons_text
 from app.ai.client import AIClient
 from app.ai.json_utils import extract_json_object
@@ -1251,6 +1252,31 @@ class _TechnicalFeatures:
     # sessions' trend (app.market_context.compute_trend_context), from the
     # same bars_1m already loaded. Shown in the Technical Agent's prompt.
     trend_context: Optional[TrendContext] = None
+    # 24 Dec 2026 -- raw recent moves for the rewritten (shadow) Orchestrator
+    # prompt (app.ai.agentic_shadow): index % change over the last 15/30/60
+    # minutes from the same bars_1m, plus the 5-min ATR(14) value to express
+    # them in ATR. Not shown in the current prompts.
+    move_15m_percent: Optional[float] = None
+    move_30m_percent: Optional[float] = None
+    move_60m_percent: Optional[float] = None
+    atr_value: Optional[float] = None
+
+
+def _recent_move_percent(bars_1m: list, spot: float, now_ist: datetime, minutes: int) -> Optional[float]:
+    """% change from the last same-day 1-minute close at or before
+    now - minutes to spot. None when today has no bar that old (early in the
+    session) -- never a fabricated zero."""
+    if not spot:
+        return None
+    cutoff = now_ist.replace(tzinfo=None) - timedelta(minutes=minutes)
+    reference = None
+    for bar in bars_1m:
+        if bar.ts_ist.date() != cutoff.date() or bar.ts_ist > cutoff:
+            continue
+        reference = bar.close
+    if not reference:
+        return None
+    return round((spot - reference) / reference * 100, 3)
 
 
 def _trend_regime_label(fast_ema: Optional[float], slow_ema: Optional[float]) -> str:
@@ -1371,6 +1397,10 @@ def _compute_technical_features(
         trend_duration_pct_of_session=context.trend_duration_pct_of_session,
         move_extent_atr=context.move_extent_atr,
         trend_context=compute_trend_context(bars_1m, spot, now_ist.date()),
+        move_15m_percent=_recent_move_percent(bars_1m, spot, now_ist, 15),
+        move_30m_percent=_recent_move_percent(bars_1m, spot, now_ist, 30),
+        move_60m_percent=_recent_move_percent(bars_1m, spot, now_ist, 60),
+        atr_value=context.atr_value,
     )
 
 
@@ -1617,11 +1647,43 @@ Respond with a single valid JSON object only, with no markdown fences or extra t
 class _LiveCallResult:
     content: Optional[str]
     error: Optional[str]
+    # Row id in agentic_ai_prompt_logs when this call was logged (24 Dec
+    # 2026), so the Orchestrator's row can be linked to the trade it opens.
+    log_id: Optional[int] = None
+
+
+def _system_prompt_name(system_prompt: str) -> Optional[str]:
+    for name, text in (
+        ("TECHNICAL", SYSTEM_PROMPT_TECHNICAL),
+        ("NEWS", SYSTEM_PROMPT_NEWS),
+        ("ORCHESTRATOR", SYSTEM_PROMPT_ORCHESTRATOR),
+        ("EXIT", SYSTEM_PROMPT_EXIT),
+    ):
+        if system_prompt == text:
+            return name
+    return None
 
 
 def _call_openai_live(settings: AgenticAISettings, system_prompt: str, user_prompt: str) -> _LiveCallResult:
+    """One live-model call. When a prompt-logging cycle is open and the
+    call site has labelled the call (app.ai.agentic_prompt_log), the prompt,
+    reply, token usage and latency are saved -- on success and on every
+    failure path alike. Logging never changes the result returned."""
     if not settings.api_key or not settings.live_model:
         return _LiveCallResult(None, "Agentic AI live model/API key not configured.")
+    result = _send_openai_live(settings, system_prompt, user_prompt)
+    content, error, body, latency = result
+    log_id = record_call(
+        model=settings.live_model, system_prompt=system_prompt, user_prompt=user_prompt,
+        response_text=content, error=error, response_body=body, latency_ms=latency,
+        system_prompt_name=_system_prompt_name(system_prompt),
+    )
+    return _LiveCallResult(content, error, log_id)
+
+
+def _send_openai_live(
+    settings: AgenticAISettings, system_prompt: str, user_prompt: str,
+) -> tuple[Optional[str], Optional[str], Any, Optional[float]]:
     endpoint = (settings.base_url or "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
     response = AIClient().send(
         endpoint=endpoint,
@@ -1637,13 +1699,15 @@ def _call_openai_live(settings: AgenticAISettings, system_prompt: str, user_prom
         },
         timeout=settings.timeout_seconds,
     )
+    body = response.response_body
+    latency = getattr(response, "latency_ms", None)
     if response.error:
-        return _LiveCallResult(None, response.error)
+        return None, response.error, body, latency
     try:
-        content = response.response_body["choices"][0]["message"]["content"]
+        content = body["choices"][0]["message"]["content"]
     except Exception as exc:
-        return _LiveCallResult(None, f"Unexpected OpenAI response shape ({type(exc).__name__}: {exc})")
-    return _LiveCallResult(content, None)
+        return None, f"Unexpected OpenAI response shape ({type(exc).__name__}: {exc})", body, latency
+    return content, None, body, latency
 
 
 @dataclass(frozen=True)
@@ -2258,7 +2322,8 @@ def check_agentic_entry(
         index.display_name or index.symbol, figures, technical_verdict, news_verdict, headlines_text,
         same_direction_ce_losses=ce_streak, same_direction_pe_losses=pe_streak, lessons_text=lessons_text,
     )
-    raw = _call_openai_live(settings, SYSTEM_PROMPT_ORCHESTRATOR, user_prompt)
+    with call_label("ORCHESTRATOR", index_symbol=index.symbol):
+        raw = _call_openai_live(settings, SYSTEM_PROMPT_ORCHESTRATOR, user_prompt)
     if raw.error:
         logger.error("[AGENTIC_AI] %s orchestrator call FAILED: %s", index.symbol, raw.error)
         log_event(db, "AGENTIC_AI", f"[{index.symbol}] orchestrator call failed: {raw.error}", level="ERROR")
@@ -2354,6 +2419,8 @@ def check_agentic_entry(
         db, index, parsed.action, parsed.reasoning, settings, smartapi, option_finder,
         confidence=parsed.confidence,
     )
+    if trade is not None:
+        attach_trade(raw.log_id, trade_id=trade.trade_id)
     record_agentic_decision(
         db, index_symbol=index.symbol, raw_decision=parsed.action,
         block_reason=None if trade is not None else "EXECUTION_FAILED",
@@ -2448,7 +2515,8 @@ def check_agentic_exits(
                 trade, now_ist, headlines_text,
                 technical_verdicts_by_index.get(trade.index_symbol), news_verdict,
             )
-            raw = _call_openai_live(settings, SYSTEM_PROMPT_EXIT, user_prompt)
+            with call_label("EXIT", index_symbol=trade.index_symbol, trade_id=trade.trade_id):
+                raw = _call_openai_live(settings, SYSTEM_PROMPT_EXIT, user_prompt)
             if raw.error:
                 logger.error("[AGENTIC_AI] %s exit call FAILED: %s", trade.trade_id, raw.error)
                 continue
@@ -2505,98 +2573,121 @@ def run_agentic_entry_exit_checks(
             logger.info("[AGENTIC_AI] Skipped: live model/API key not configured")
             return
 
-        now_ist = to_ist(utc_now())
-        indexes = [index for index in list_index_configs(session) if index.enabled]
-        figures_by_symbol = {row["symbol"]: row for row in get_index_live_figures(session, smartapi, feed_store)}
+        # 24 Dec 2026: every live-model call this cycle is saved to
+        # agentic_ai_prompt_logs while prompt_logging_enabled is on.
+        with prompt_log_cycle(session, getattr(settings, "prompt_logging_enabled", False)):
+            now_ist = to_ist(utc_now())
+            indexes = [index for index in list_index_configs(session) if index.enabled]
+            figures_by_symbol = {row["symbol"]: row for row in get_index_live_figures(session, smartapi, feed_store)}
 
-        # News fetched once per cycle, shared by every index's entry check
-        # and by the exit check -- not once per index. fetch_market_
-        # headlines() is fail-soft (a total feed outage just means an empty
-        # list), so a news-fetch problem degrades this cycle's context,
-        # never blocks trading.
-        headlines = fetch_market_headlines()
-        is_severe, severe_matches = classify_severe_event(headlines)
-        headlines_text = format_headlines_for_prompt(headlines)
-        # 28 Nov 2026: app.ai.premarket's once-a-day briefing (support/
-        # resistance levels + an overnight global-markets headline read),
-        # prepended ahead of this cycle's own live India headlines. One
-        # cheap indexed read against the session already open this cycle --
-        # no new LLM call, the News Agent's own existing call below just
-        # sees more context than before. "" on a day nothing was generated
-        # (job didn't run yet, or failed) leaves headlines_text untouched.
-        premarket_text = get_todays_premarket_briefing_text(session, now_ist.date())
-        if premarket_text:
-            headlines_text = f"{premarket_text}\n\nLive headlines this cycle:\n{headlines_text}" if headlines_text else premarket_text
-        if is_severe:
-            logger.warning("[AGENTIC_AI] Severe-event news kill switch triggered: %s", severe_matches)
-            log_event(
-                session, "AGENTIC_AI", f"Severe-event news kill switch triggered: {severe_matches}",
-                level="WARNING", payload={"matched_headlines": severe_matches},
+            # News fetched once per cycle, shared by every index's entry check
+            # and by the exit check -- not once per index. fetch_market_
+            # headlines() is fail-soft (a total feed outage just means an empty
+            # list), so a news-fetch problem degrades this cycle's context,
+            # never blocks trading.
+            headlines = fetch_market_headlines()
+            is_severe, severe_matches = classify_severe_event(headlines)
+            headlines_text = format_headlines_for_prompt(headlines)
+            # 28 Nov 2026: app.ai.premarket's once-a-day briefing (support/
+            # resistance levels + an overnight global-markets headline read),
+            # prepended ahead of this cycle's own live India headlines. One
+            # cheap indexed read against the session already open this cycle --
+            # no new LLM call, the News Agent's own existing call below just
+            # sees more context than before. "" on a day nothing was generated
+            # (job didn't run yet, or failed) leaves headlines_text untouched.
+            premarket_text = get_todays_premarket_briefing_text(session, now_ist.date())
+            if premarket_text:
+                headlines_text = f"{premarket_text}\n\nLive headlines this cycle:\n{headlines_text}" if headlines_text else premarket_text
+            if is_severe:
+                logger.warning("[AGENTIC_AI] Severe-event news kill switch triggered: %s", severe_matches)
+                log_event(
+                    session, "AGENTIC_AI", f"Severe-event news kill switch triggered: {severe_matches}",
+                    level="WARNING", payload={"matched_headlines": severe_matches},
+                )
+
+            # True multi-agent fusion (25 Oct 2026): the News Agent's own
+            # verdict (ONE shared call, market-wide, not per index) and every
+            # enabled index's Technical Agent verdict (one call per index,
+            # unconditionally -- see the module docstring) are both computed
+            # ONCE here, before either exits or entries run, so the exit side
+            # and the entry side read the exact same picture this cycle rather
+            # than two independent, possibly-divergent reads of the same
+            # moment. Skipped entirely when severe -- every open position is
+            # being force-closed and no new entry can happen this cycle
+            # regardless, so neither verdict would ever be read.
+            news_verdict: Optional[_AgentVerdict] = None
+            technical_verdicts_by_index: dict[str, _AgentVerdict] = {}
+            # 22 Nov 2026: kept alongside the verdicts, not just the lean, so
+            # check_agentic_entry's Flow Confirmation Gate can read the raw
+            # VWAP/OI numbers directly rather than needing a second compute.
+            technical_features_by_index: dict[str, _TechnicalFeatures] = {}
+            if not is_severe:
+                with call_label("NEWS"):
+                    news_verdict = get_news_verdict(settings, headlines_text)
+                for index in indexes:
+                    figures = figures_by_symbol.get(index.symbol)
+                    if not figures or figures.get("price") is None:
+                        continue
+                    # A paused index with nothing open needs no Technical verdict
+                    # (no entry possible, no exit to manage) -- skip the LLM call.
+                    # With an open position the verdict still feeds its exit check.
+                    if _entries_paused_for_index(settings, index.symbol) and not _has_open_agentic_trade(session, index.symbol):
+                        continue
+                    features = _compute_technical_features(
+                        session, index, figures["price"], now_ist, smartapi, option_finder,
+                    )
+                    if features is None:
+                        logger.info("[AGENTIC_AI][TECH] %s: insufficient candle history this cycle", index.symbol)
+                        continue
+                    technical_features_by_index[index.symbol] = features
+                    with call_label("TECHNICAL", index_symbol=index.symbol):
+                        technical_verdicts_by_index[index.symbol] = get_technical_verdict(
+                            settings, index.display_name or index.symbol, features,
+                        )
+
+            platform_settings = get_or_create_settings(session)
+            end_hm = parse_hhmm(platform_settings.square_off_time, _DEFAULT_TRADING_END)
+
+            # Exits first -- closing a stale position frees its slot for a
+            # fresh entry the same cycle, same ordering app.ai.autonomous
+            # already uses for the same reason.
+            check_agentic_exits(
+                session, trade_manager, settings, end_hm, is_severe, severe_matches, headlines_text,
+                technical_verdicts_by_index, news_verdict,
             )
 
-        # True multi-agent fusion (25 Oct 2026): the News Agent's own
-        # verdict (ONE shared call, market-wide, not per index) and every
-        # enabled index's Technical Agent verdict (one call per index,
-        # unconditionally -- see the module docstring) are both computed
-        # ONCE here, before either exits or entries run, so the exit side
-        # and the entry side read the exact same picture this cycle rather
-        # than two independent, possibly-divergent reads of the same
-        # moment. Skipped entirely when severe -- every open position is
-        # being force-closed and no new entry can happen this cycle
-        # regardless, so neither verdict would ever be read.
-        news_verdict: Optional[_AgentVerdict] = None
-        technical_verdicts_by_index: dict[str, _AgentVerdict] = {}
-        # 22 Nov 2026: kept alongside the verdicts, not just the lean, so
-        # check_agentic_entry's Flow Confirmation Gate can read the raw
-        # VWAP/OI numbers directly rather than needing a second compute.
-        technical_features_by_index: dict[str, _TechnicalFeatures] = {}
-        if not is_severe:
-            news_verdict = get_news_verdict(settings, headlines_text)
-            for index in indexes:
-                figures = figures_by_symbol.get(index.symbol)
-                if not figures or figures.get("price") is None:
-                    continue
-                # A paused index with nothing open needs no Technical verdict
-                # (no entry possible, no exit to manage) -- skip the LLM call.
-                # With an open position the verdict still feeds its exit check.
-                if _entries_paused_for_index(settings, index.symbol) and not _has_open_agentic_trade(session, index.symbol):
-                    continue
-                features = _compute_technical_features(
-                    session, index, figures["price"], now_ist, smartapi, option_finder,
-                )
-                if features is None:
-                    logger.info("[AGENTIC_AI][TECH] %s: insufficient candle history this cycle", index.symbol)
-                    continue
-                technical_features_by_index[index.symbol] = features
-                technical_verdicts_by_index[index.symbol] = get_technical_verdict(
-                    settings, index.display_name or index.symbol, features,
-                )
+            start_hm = parse_hhmm(platform_settings.trading_start_time, _DEFAULT_TRADING_START)
+            in_entry_window = start_hm <= (now_ist.hour, now_ist.minute) < end_hm
 
-        platform_settings = get_or_create_settings(session)
-        end_hm = parse_hhmm(platform_settings.square_off_time, _DEFAULT_TRADING_END)
+            if in_entry_window:
+                for index in indexes:
+                    try:
+                        check_agentic_entry(
+                            session, index, now_ist, settings, smartapi, option_finder, figures_by_symbol,
+                            is_severe, headlines_text,
+                            technical_verdicts_by_index.get(index.symbol), news_verdict,
+                            technical_features_by_index.get(index.symbol),
+                        )
+                    except Exception:
+                        logger.exception("[AGENTIC_AI] entry check failed for %s", index.symbol)
 
-        # Exits first -- closing a stale position frees its slot for a
-        # fresh entry the same cycle, same ordering app.ai.autonomous
-        # already uses for the same reason.
-        check_agentic_exits(
-            session, trade_manager, settings, end_hm, is_severe, severe_matches, headlines_text,
-            technical_verdicts_by_index, news_verdict,
-        )
+            # 24 Dec 2026: the paper-only shadow of the rewritten prompts runs
+            # AFTER the real exits and entries, reusing this cycle's News/
+            # Technical verdicts (no extra call for those). It writes only to
+            # agentic_shadow_trades, never places an order, and a failure here
+            # can never affect the real cycle above.
+            if getattr(settings, "shadow_prompts_enabled", False):
+                try:
+                    from app.ai.agentic_shadow import run_shadow_cycle
 
-        start_hm = parse_hhmm(platform_settings.trading_start_time, _DEFAULT_TRADING_START)
-        if (now_ist.hour, now_ist.minute) < start_hm or (now_ist.hour, now_ist.minute) >= end_hm:
-            return
-
-        for index in indexes:
-            try:
-                check_agentic_entry(
-                    session, index, now_ist, settings, smartapi, option_finder, figures_by_symbol,
-                    is_severe, headlines_text,
-                    technical_verdicts_by_index.get(index.symbol), news_verdict,
-                    technical_features_by_index.get(index.symbol),
-                )
-            except Exception:
-                logger.exception("[AGENTIC_AI] entry check failed for %s", index.symbol)
+                    run_shadow_cycle(
+                        session, settings, smartapi, option_finder, indexes, figures_by_symbol, now_ist,
+                        start_hm=start_hm, end_hm=end_hm, is_severe=is_severe, headlines_text=headlines_text,
+                        news_verdict=news_verdict, technical_verdicts_by_index=technical_verdicts_by_index,
+                        technical_features_by_index=technical_features_by_index,
+                    )
+                except Exception:
+                    logger.exception("[AGENTIC_AI][SHADOW] shadow cycle failed (real cycle unaffected)")
     finally:
         if owns_session:
             session.close()

@@ -376,6 +376,15 @@ class AgenticAISettings(Base):
     # other strategy are unaffected.
     nifty_entries_paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # 24 Dec 2026, both DEFAULT 0 so deploying changes nothing. prompt_
+    # logging_enabled saves every live-model prompt and reply this strategy
+    # sends (AgenticAIPromptLog); shadow_prompts_enabled runs the rewritten
+    # entry/exit prompts beside the current ones as a paper-only shadow
+    # (app.ai.agentic_shadow, AgenticShadowTrade). The shadow never places an
+    # order and never changes what the current prompts decide.
+    prompt_logging_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    shadow_prompts_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -1085,6 +1094,84 @@ class AgenticAILog(Base):
     __table_args__ = (
         Index("idx_agentic_ai_logs_index_timestamp", "index_name", "timestamp"),
     )
+
+
+class AgenticAIPromptLog(Base):
+    """One row per Agentic AI live-model call (24 Dec 2026): the exact user
+    prompt sent, the raw reply, token usage and latency. Written only while
+    AgenticAISettings.prompt_logging_enabled is on. PURE INSTRUMENTATION --
+    nothing reads this to make a decision.
+
+    variant is CURRENT for the prompts that actually trade and SHADOW for the
+    rewritten prompts run beside them (app.ai.agentic_shadow). System prompts
+    are module constants, so only their name and a short hash are stored, not
+    the full text on every row. cycle_id groups every call made in one
+    5-minute agentic-ai-check run. trade_id links an exit call to its real
+    trade, or an Orchestrator call to the trade it opened; shadow_trade_id
+    does the same for the shadow."""
+
+    __tablename__ = "agentic_ai_prompt_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    cycle_id: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
+    variant: Mapped[str] = mapped_column(String(16), nullable=False)  # CURRENT / SHADOW
+    role: Mapped[str] = mapped_column(String(24), nullable=False)  # NEWS / TECHNICAL / ORCHESTRATOR / EXIT
+    index_symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    trade_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    shadow_trade_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    system_prompt_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    system_prompt_sha: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    user_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class AgenticShadowTrade(Base):
+    """A paper-only position opened by the REWRITTEN Agentic AI prompts
+    (app.ai.agentic_shadow), 24 Dec 2026. Never a StrategyTrade, never an
+    order, never seen by the 30s monitor, risk locks, stats or Telegram. Its
+    exits are simulated from the contract's own 1-minute candles with the
+    same mechanical rules the real trades get (stop, target, 15-minute
+    scratch, giveback trails, square-off), plus the rewritten exit prompt.
+    profit_loss is gross; estimated_cost/net_pnl come from app.trade_costs."""
+
+    __tablename__ = "agentic_shadow_trades"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    shadow_trade_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    index_symbol: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    signal: Mapped[str] = mapped_column(String(16), nullable=False)
+    exchange: Mapped[str] = mapped_column(String(16), nullable=False)
+    tradingsymbol: Mapped[str] = mapped_column(String(64), nullable=False)
+    symboltoken: Mapped[str] = mapped_column(String(32), nullable=False)
+    strike: Mapped[float | None] = mapped_column(Float, nullable=True)
+    expiry: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    option_type: Mapped[str] = mapped_column(String(4), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    entry_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    entry_price: Mapped[float] = mapped_column(Float, nullable=False)
+    spot_at_entry: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stoploss: Mapped[float] = mapped_column(Float, nullable=False)
+    target: Mapped[float] = mapped_column(Float, nullable=False)
+    highest_price: Mapped[float] = mapped_column(Float, nullable=False)
+    lowest_price: Mapped[float] = mapped_column(Float, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="OPEN", nullable=False)  # OPEN / CLOSED
+    exit_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    exit_reason: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    profit_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pnl_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    net_pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    entry_reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    entry_trigger: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exit_reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class TradeRecord(Base):

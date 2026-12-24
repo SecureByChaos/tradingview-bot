@@ -299,6 +299,29 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI prompt comparison -- prompt/reply log + paper-only shadow of rewritten prompts, both OFF by default (24 Dec 2026)
+
+**Asked** (relayed from the user's other chat): save every Agentic AI prompt and reply, run the review's rewritten
+entry/exit prompts beside the current ones as a paper-only shadow, and report current vs new; open PRs only.
+**Built**, two new `AgenticAISettings` switches (additive migration, DEFAULT 0, on Agentic AI > Settings):
+`prompt_logging_enabled` -> `agentic_ai_prompt_logs` (one row per live-model call: cycle id, CURRENT/SHADOW,
+role, index, trade/shadow-trade id, user prompt, raw reply, error, prompt/completion tokens, latency; system
+prompts stored as name + short hash). Hooked in `_call_openai_live` via `app.ai.agentic_prompt_log`'s
+contextvars (`prompt_log_cycle` per agentic-ai-check run, `call_label` per call site), so no caller signature
+changed and a failed write never stops a cycle. `shadow_prompts_enabled` -> `app.ai.agentic_shadow`: after the
+real exits/entries, the rewritten Orchestrator prompt (five true/false checks; code forces NONE if the model
+says BUY with any check false) is asked per eligible index, reusing that cycle's News/Technical verdicts, and
+would-be trades go to `agentic_shadow_trades` only -- never a StrategyTrade, never `execute_entry`, no order,
+no risk lock/stats/Telegram. Same contract, stop/target and sizing as `open_agentic_trade`; one shadow slot per
+index plus the max-concurrent cap; the real daily-loss gate is not applied. Exits are simulated each cycle from
+the shadow contract's own 1-minute candles (one `get_candles` call per open position): stop before target
+within a bar, giveback/mid-range trails only when those PlatformSettings toggles are on, 15-minute scratch,
+square-off; then the rewritten exit prompt at the latest close. `_TechnicalFeatures` gained 15/30/60-min moves
+and the 5-min ATR (shadow prompt only). `scripts/agentic_shadow_report.py` prints current vs new (trades, win
+rate, net after costs, dead trades entered/exited inside 15 min, day-bootstrap CI + halves) and model calls and
+tokens per day; pass `--input-price/--output-price` (USD per 1M tokens) for rupees. Expected extra cost: about
+one call per cycle (~66/day with Nifty paused) plus one per open shadow position. Not deployed.
+
 ### Agentic AI time-based scratch replay -- read-only script, not yet run (24 Dec 2026)
 
 **Asked** after 24 Dec: three Bank Nifty call wins (+Rs 2,262) and one 14:02 put that never went above entry
