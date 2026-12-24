@@ -299,6 +299,17 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI time-based scratch replay -- read-only script, not yet run (24 Dec 2026)
+
+**Asked** after 24 Dec: three Bank Nifty call wins (+Rs 2,262) and one 14:02 put that never went above entry
+(MFE 0.18%), fell ~17% and was closed by AGENTIC_SCRATCH_EXIT at 15 min (-Rs 1,726). The loss-depth cut
+(`agentic_early_cut_replay.py`) was not reliable because winners dip too. **Built**
+`scripts/agentic_time_cut_replay.py`: walks each closed AGENTIC_AI trade's real 30s ticks and, at the first tick
+>= T minutes after entry (default 5/7/10, plus 15 as a reference that should read near zero since it is the live
+rule), exits if the running peak never reached +1%. Reports trades cut, real winners given up, rupee change by
+index and direction, a day-resampled 90% CI, and both chronological halves; "RELIABLY BETTER" needs the CI above
+zero AND both halves positive. Ship a shorter scratch window (admin opt-in, origin-scoped) only on that verdict.
+
 ### Agentic AI skip-rule backtest -- run on 254 trades, only "Bank Nifty only" passes (24 Dec 2026)
 
 **Asked**: "what is wrong with Agentic AI trade logic", then "build it and backtest it". Review of 254 closed trades
