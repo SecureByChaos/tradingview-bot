@@ -51,6 +51,7 @@ from sqlalchemy.orm import Session
 
 from app.ai import agentic as agentic_module
 from app.ai.agentic_prompt_log import attach_trade, call_label
+from app.ai.recent_triggers import format_recent_activity
 from app.ai.json_utils import extract_json_object
 from app.db_models import AgenticAISettings, AgenticShadowTrade, IndexConfig
 from app.market_context import format_trend_context
@@ -265,8 +266,9 @@ def build_shadow_entry_prompt(
     if flow is not None:
         lines.append(
             f"  Option chain: PCR {_fmt(flow.pcr)}, near-strike call OI change {_fmt(flow.call_oi_delta_percent, '+.1f', '%')}, "
-            f"put OI change {_fmt(flow.put_oi_delta_percent, '+.1f', '%')}"
+            f"put OI change {_fmt(flow.put_oi_delta_percent, '+.1f', '%')} (over ~45 min)"
         )
+    lines += ["", *format_recent_activity(getattr(features, "recent_activity", None))]
     today_line = format_trend_context(getattr(features, "trend_context", None))
     if today_line:
         lines += ["", today_line]
