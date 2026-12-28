@@ -299,6 +299,27 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI shadow: last-10-minutes data for fresh_trigger + entry/exit points in the report (28 Dec 2026)
+
+**Found** on the shadow's first real day (28 Dec): 63 shadow entry checks, 0 buys, `fresh_trigger` false on all 63, the
+model saying no level break, OI shift or VWAP cross "is shown". Correct -- the shadow prompt carried only snapshots
+(spot vs VWAP now, PDH/PDL distance now, 15/30/60-min moves, a 45-min OI change), so it could never buy and that day's
+comparison means nothing. `move_not_spent` did work: it refused both losing calls near the day's high (10:57, 13:12).
+**Built**: `app/ai/recent_triggers.py` (pure) -> `_TechnicalFeatures.recent_activity`, computed in
+`agentic._compute_recent_activity` from already-stored data only (index and futures 1-min candles, the option-chain
+archive if present), never raising. Window = since the last same-day bar at or before now-10 min. Facts: 5/10-min move;
+level breaks (a CLOSE through prev-day high/low, opening-range high/low once complete, today's earlier high/low) and
+whether still holding; level holds (wick within 0.05%, no close through, reference close not already on the level,
+bounce >= 0.10%, so chop at the day's high is not a trigger); a futures cross of the FUTURES' own session VWAP (not
+spot vs futures VWAP, which would show the basis as crosses); 10-min OI change (`_compute_flow_reading` gained
+`lookback_minutes`). Rendered as a "Last 10 minutes" block in the shadow entry prompt only; the rewritten system prompt
+text and the current prompts are unchanged. All thresholds are reasoned starting points, not backtested.
+`scripts/agentic_shadow_report.py` now also lists every shadow and real trade's entry/exit time, price, spot, trigger,
+exit reason and net, and under each real trade the shadow's answer in the same cycle (matched by prompt-log cycle_id,
+else by time) with the failed checks and reason; `--day YYYY-MM-DD` limits the report to one day. Read the shadow
+comparison from the deploy day of this change, not from 28 Dec. **Noticed, not changed**: the existing `vwap_relation`
+compares index spot to a futures-price VWAP, so the basis biases it (worst far from expiry). Not deployed.
+
 ### Agentic AI prompt comparison -- prompt/reply log + paper-only shadow of rewritten prompts, both OFF by default (24 Dec 2026)
 
 **Asked** (relayed from the user's other chat): save every Agentic AI prompt and reply, run the review's rewritten

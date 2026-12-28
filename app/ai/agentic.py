@@ -399,6 +399,7 @@ from app.ai.client import AIClient
 from app.ai.json_utils import extract_json_object
 from app.ai.news import classify_severe_event, fetch_market_headlines, format_headlines_for_prompt
 from app.ai.premarket import get_todays_premarket_briefing_text
+from app.ai.recent_triggers import WINDOW_MINUTES, RecentActivity, compute_recent_activity
 from app.ai.trap_registry import (
     TrapContext,
     build_trap_caution_block,
@@ -1157,7 +1158,9 @@ def _oi_delta_percent(old_oi: Optional[float], new_oi: Optional[float]) -> Optio
     return round((new_oi - old_oi) / old_oi * 100, 2)
 
 
-def _compute_flow_reading(index_symbol: str, spot: float, now_ist: datetime) -> Optional[_FlowReading]:
+def _compute_flow_reading(
+    index_symbol: str, spot: float, now_ist: datetime, lookback_minutes: float = _FLOW_LOOKBACK_MINUTES
+) -> Optional[_FlowReading]:
     """Reads the OPTIONAL, separately-collected option-chain OI archive
     (app.option_chain_store -- collection-only by design, real production
     coverage unknown from this pass since it has run intermittently; see
@@ -1176,7 +1179,7 @@ def _compute_flow_reading(index_symbol: str, spot: float, now_ist: datetime) -> 
     MINUTES. A thin or missing reading must never be treated by any
     caller as a contradiction -- only an actively disagreeing reading
     may ever block anything."""
-    rows = recent_snapshots(index_symbol, now_ist - timedelta(minutes=_FLOW_LOOKBACK_MINUTES), now_ist)
+    rows = recent_snapshots(index_symbol, now_ist - timedelta(minutes=lookback_minutes), now_ist)
     if not rows:
         return None
 
@@ -1260,6 +1263,35 @@ class _TechnicalFeatures:
     move_30m_percent: Optional[float] = None
     move_60m_percent: Optional[float] = None
     atr_value: Optional[float] = None
+    # 28 Dec 2026 -- what changed in the last ~10 minutes (level breaks/holds,
+    # a futures VWAP cross, a 10-minute OI change), for the shadow prompt's
+    # fresh_trigger check only -- see app.ai.recent_triggers. Not shown in the
+    # current prompts.
+    recent_activity: Optional[RecentActivity] = None
+
+
+def _compute_recent_activity(
+    db: Session, index: IndexConfig, bars_1m: list, spot: float, now_ist: datetime, levels: Any
+) -> Optional[RecentActivity]:
+    """Last-10-minute facts for the shadow prompt. Reads only what is already
+    stored (the index and futures 1-minute candles, the option-chain archive
+    if it exists) -- no broker call -- and never raises: a failure here must
+    not cost the real Technical Agent its features."""
+    try:
+        futures_bars = load_bars(db, f"{index.symbol}{FUTURES_CANDLE_SUFFIX}", ONE_MINUTE, limit=_CANDLE_LOAD_LIMIT)
+    except Exception as exc:
+        logger.info("[AGENTIC_AI][TECH] %s: futures bars unavailable for recent activity (%s)", index.symbol, exc)
+        futures_bars = []
+    try:
+        flow_10m = _compute_flow_reading(index.symbol, spot, now_ist, lookback_minutes=WINDOW_MINUTES)
+    except Exception as exc:
+        logger.info("[AGENTIC_AI][TECH] %s: 10-minute flow reading failed (%s)", index.symbol, exc)
+        flow_10m = None
+    try:
+        return compute_recent_activity(bars_1m, spot, now_ist, levels, futures_bars, flow_10m)
+    except Exception as exc:
+        logger.warning("[AGENTIC_AI][TECH] %s: recent activity failed (%s)", index.symbol, exc)
+        return None
 
 
 def _recent_move_percent(bars_1m: list, spot: float, now_ist: datetime, minutes: int) -> Optional[float]:
@@ -1379,6 +1411,7 @@ def _compute_technical_features(
     except Exception as exc:
         logger.info("[AGENTIC_AI][TECH] %s: flow reading failed (%s), unavailable", index.symbol, exc)
 
+    recent_activity = _compute_recent_activity(db, index, bars_1m, spot, now_ist, context.levels)
     return _TechnicalFeatures(
         ema9=context.ema9,
         ema21=context.ema21,
@@ -1401,6 +1434,7 @@ def _compute_technical_features(
         move_30m_percent=_recent_move_percent(bars_1m, spot, now_ist, 30),
         move_60m_percent=_recent_move_percent(bars_1m, spot, now_ist, 60),
         atr_value=context.atr_value,
+        recent_activity=recent_activity,
     )
 
 

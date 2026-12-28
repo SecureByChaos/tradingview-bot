@@ -565,3 +565,111 @@ def test_report_end_to_end_on_a_real_schema(tmp_path, capsys):
     assert "Net after costs (Rs)" in out and "-790" in out and "+780" in out
     assert "SHADOW   1 calls/day" in out and "about Rs 0/day" in out
     assert "1 BUY, 0 NONE" in out
+
+
+# Last-10-minutes block and entry/exit points (28 Dec 2026)
+# --------------------------------------------------------------------------
+
+
+def test_entry_prompt_shows_last_10_minutes_block():
+    from app.ai.recent_triggers import LevelEvent, RecentActivity
+
+    db = _make_db()
+    now = _now_ist(13, 12)
+    activity = RecentActivity(
+        window_start=now.replace(tzinfo=None, minute=2), window_end=now.replace(tzinfo=None), bars_in_window=10,
+        move_5m_percent=0.04, move_10m_percent=0.12, vwap_side_now="ABOVE", vwap_cross="UP",
+        vwap_cross_at=now.replace(tzinfo=None, minute=6),
+        level_events=(LevelEvent("previous-day high", 57200.0, "broke above", now.replace(tzinfo=None, minute=8), True),),
+    )
+    text = shadow.build_shadow_entry_prompt(
+        _index(), {"price": 57000.0}, _features(recent_activity=activity),
+        _AgentVerdict("BULLISH", 0.7, "EMA up"), _AgentVerdict("NEUTRAL", None, "routine"), "",
+        shadow.todays_shadow_trades(db, now), now, (15, 15),
+    )
+    assert "Last 10 minutes (13:02-13:12 IST" in text
+    assert "futures crossed above their session VWAP at 13:06; now above" in text
+    assert "broke above previous-day high 57,200.00 at 13:08; still holding" in text
+    # Without a reading the prompt says so rather than going quiet.
+    text = shadow.build_shadow_entry_prompt(
+        _index(), {"price": 57000.0}, _features(), _AgentVerdict("BULLISH", 0.7, "x"), None, "", [], now, (15, 15),
+    )
+    assert "Last 10 minutes: unavailable" in text
+
+
+def test_compute_recent_activity_never_breaks_technical_features(monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("bad candles")
+
+    monkeypatch.setattr(agentic_module, "compute_recent_activity", boom)
+    db = _make_db()
+    assert agentic_module._compute_recent_activity(db, _index(), [], 57000.0, _now_ist(), None) is None
+
+
+def _seed_points_db(path):
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(bind=engine)
+    entry = utc_now().replace(hour=5, minute=27, second=21, microsecond=0)  # 10:57 IST
+    with Session(engine) as db:
+        db.add(StrategyTrade(
+            trade_id="r1", strategy_name="Agentic AI - Bank Nifty", signal="BUY_CE", index_symbol="BANKNIFTY",
+            option_type="CE", tradingsymbol="X", symboltoken="1", strike=63100, expiry="25JAN2027", quantity=30,
+            entry_price=1347.0, target=1751.1, stoploss=1144.95, entry_time=entry, exit_time=entry + timedelta(minutes=10),
+            exit_price=1339.45, origin="AGENTIC_AI", status="CLOSED", result="LOSS", highest_price=1370.55,
+            lowest_price=1339.4, sl_mode="FIXED", profit_loss=-226.5, estimated_cost=122.48, net_pnl=-348.98,
+            exit_reason="AI_DISCRETION_EXIT",
+        ))
+        db.add(AgenticShadowTrade(
+            shadow_trade_id="s1", index_symbol="BANKNIFTY", signal="BUY_PE", exchange="NFO", tradingsymbol="X",
+            symboltoken="1", strike=62900, option_type="PE", quantity=30, entry_time=entry + timedelta(minutes=80),
+            entry_price=880.0, spot_at_entry=62950.0, stoploss=730.0, target=1170.0, highest_price=930.0,
+            lowest_price=875.0, status="CLOSED", exit_time=entry + timedelta(minutes=95), exit_price=905.0,
+            exit_reason="GIVEBACK_STOP", profit_loss=750.0, estimated_cost=97.0, net_pnl=653.0,
+            entry_trigger="broke below opening-range low at 12:16",
+        ))
+        db.add(AgenticAIPromptLog(timestamp=entry, cycle_id="c1", variant="CURRENT", role="ORCHESTRATOR",
+                                  index_symbol="BANKNIFTY", trade_id="r1", user_prompt="u", response_text="{}"))
+        db.add(AgenticAIPromptLog(
+            timestamp=entry + timedelta(seconds=20), cycle_id="c1", variant="SHADOW", role="ORCHESTRATOR",
+            index_symbol="BANKNIFTY", user_prompt="u",
+            response_text='{"checks": {"move_not_spent": false, "fresh_trigger": false, "not_choppy": true, '
+                          '"no_recent_win_reentry": true, "technical_supports": true}, "decision": "NONE", '
+                          '"reasoning": "The bullish move is already extended at 1.45 ATR."}',
+        ))
+        db.commit()
+    return entry
+
+
+def test_report_lists_entry_and_exit_points_with_the_shadow_answer(tmp_path, capsys):
+    path = tmp_path / "t.db"
+    entry = _seed_points_db(path)
+    day = (entry + timedelta(hours=5, minutes=30)).date().isoformat()
+    assert report.main(["--db", str(path), "--day", day]) == 0
+    out = capsys.readouterr().out
+    assert "Entry and exit points -- NEW (shadow)" in out
+    assert "12:17  BANKNIFTY BUY_PE 62900  in 880.00 (spot 62,950.00)  -> 12:32 out 905.00  GIVEBACK_STOP  net Rs +653" in out
+    assert "trigger: broke below opening-range low at 12:16" in out
+    assert "10:57  BANKNIFTY BUY_CE 63100  in 1,347.00  -> 11:07 out 1,339.45  AI_DISCRETION_EXIT  net Rs -349" in out
+    assert "shadow: NONE; failed: move_not_spent, fresh_trigger" in out
+    assert "already extended at 1.45 ATR" in out
+
+
+def test_report_matches_by_time_when_the_cycle_link_is_missing(tmp_path):
+    path = tmp_path / "t.db"
+    _seed_points_db(path)
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE agentic_ai_prompt_logs SET trade_id = NULL, cycle_id = NULL")
+    conn.commit()
+    points = report.load_points(conn, shadow=False, since=None, until=None)
+    answers = report.shadow_answers_at(conn, points)
+    assert answers["r1"]["decision"] == "NONE"
+    conn.close()
+
+
+def test_report_day_option_excludes_other_days(tmp_path, capsys):
+    path = tmp_path / "t.db"
+    entry = _seed_points_db(path)
+    other = (entry + timedelta(hours=5, minutes=30) - timedelta(days=3)).date().isoformat()
+    assert report.main(["--db", str(path), "--day", other]) == 0
+    out = capsys.readouterr().out
+    assert "BUY_CE 63100" not in out and "BUY_PE 62900" not in out

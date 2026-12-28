@@ -22,6 +22,14 @@ halves. Same bar as every other check here: call NEW better only if the CI
 is above zero AND both halves are positive -- and with only a few weeks of
 days, expect "not yet enough evidence".
 
+ENTRY AND EXIT POINTS (28 Dec 2026): one line per shadow trade (entry time
+and price with index spot, the trigger it named, exit time and price, exit
+reason, net) and the same for the real trades over the same days. Under each
+real trade, what the shadow answered in that same 5-minute cycle (matched by
+the prompt log's cycle id, or by time if the link is missing): its decision,
+which checks failed and its reason. --day YYYY-MM-DD limits the whole report
+to one day.
+
 MODEL COST (needs prompt logging on): calls and tokens per day by variant
 (CURRENT/SHADOW) and role from agentic_ai_prompt_logs. Pass --input-price and
 --output-price (USD per 1M tokens for the configured live model) to turn the
@@ -86,7 +94,11 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
-def load_current(conn: sqlite3.Connection, since: date) -> list[Row]:
+def _in_range(day: date, since: Optional[date], until: Optional[date]) -> bool:
+    return (since is None or day >= since) and (until is None or day <= until)
+
+
+def load_current(conn: sqlite3.Connection, since: date, until: Optional[date] = None) -> list[Row]:
     rows = conn.execute(
         """SELECT entry_time, exit_time, entry_price, highest_price, profit_loss, estimated_cost, net_pnl, exit_reason
            FROM strategy_trades WHERE origin = 'AGENTIC_AI' AND status = 'CLOSED'"""
@@ -94,14 +106,14 @@ def load_current(conn: sqlite3.Connection, since: date) -> list[Row]:
     out = []
     for entry_time, exit_time, entry_price, highest, gross, cost, net, reason in rows:
         entry = to_ist(entry_time)
-        if entry is None or entry.date() < since:
+        if entry is None or not _in_range(entry.date(), since, until):
             continue
         out.append(Row(entry.date(), entry, to_ist(exit_time), float(entry_price or 0), float(highest or entry_price or 0),
                        float(gross or 0), float(cost or 0), float(net or 0), str(reason or "")))
     return out
 
 
-def load_shadow(conn: sqlite3.Connection, since: Optional[date]) -> tuple[list[Row], int]:
+def load_shadow(conn: sqlite3.Connection, since: Optional[date], until: Optional[date] = None) -> tuple[list[Row], int]:
     if not _table_exists(conn, "agentic_shadow_trades"):
         return [], 0
     rows = conn.execute(
@@ -111,7 +123,7 @@ def load_shadow(conn: sqlite3.Connection, since: Optional[date]) -> tuple[list[R
     out, open_count = [], 0
     for entry_time, exit_time, entry_price, highest, gross, cost, net, reason, status in rows:
         entry = to_ist(entry_time)
-        if entry is None or (since is not None and entry.date() < since):
+        if entry is None or not _in_range(entry.date(), since, until):
             continue
         if status != "CLOSED":
             open_count += 1
@@ -176,7 +188,7 @@ def compare_days(current: list[Row], shadow: list[Row], days: list[date]) -> dic
 
 
 def prompt_costs(conn: sqlite3.Connection, since: date, input_price: Optional[float], output_price: Optional[float],
-                 usd_inr: float) -> Optional[dict]:
+                 usd_inr: float, until: Optional[date] = None) -> Optional[dict]:
     if not _table_exists(conn, "agentic_ai_prompt_logs"):
         return None
     rows = conn.execute(
@@ -187,7 +199,7 @@ def prompt_costs(conn: sqlite3.Connection, since: date, input_price: Optional[fl
     false_checks: dict[str, int] = defaultdict(int)
     for ts, variant, role, p_tok, c_tok, response_text, error in rows:
         when = to_ist(ts)
-        if when is None or when.date() < since:
+        if when is None or not _in_range(when.date(), since, until):
             continue
         bucket = per_day[when.date()][variant]
         bucket["calls"] += 1
@@ -237,6 +249,140 @@ def prompt_costs(conn: sqlite3.Connection, since: date, input_price: Optional[fl
             "rupees": rupees(totals["prompt_tokens"] / n, totals["completion_tokens"] / n),
         }
     return {"days": len(days), "averages": averages, "shadow_entries": shadow_entries, "false_checks": dict(false_checks)}
+
+
+@dataclass
+class TradePoint:
+    trade_id: str
+    index_symbol: str
+    signal: str
+    strike: Optional[int]
+    entry: datetime
+    entry_price: float
+    spot: Optional[float]
+    exit: Optional[datetime]
+    exit_price: Optional[float]
+    exit_reason: str
+    net: Optional[float]
+    trigger: Optional[str] = None
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def load_points(conn: sqlite3.Connection, shadow: bool, since: Optional[date], until: Optional[date]) -> list[TradePoint]:
+    """Every trade in the window, open ones included, oldest first."""
+    table = "agentic_shadow_trades" if shadow else "strategy_trades"
+    if not _table_exists(conn, table):
+        return []
+    cols = _columns(conn, table)
+    id_col = "shadow_trade_id" if shadow else "trade_id"
+    spot = "spot_at_entry" if "spot_at_entry" in cols else "NULL"
+    trigger = "entry_trigger" if shadow and "entry_trigger" in cols else "NULL"
+    where = "" if shadow else " WHERE origin = 'AGENTIC_AI'"
+    rows = conn.execute(
+        f"SELECT {id_col}, index_symbol, signal, strike, entry_time, entry_price, {spot}, exit_time, exit_price, "
+        f"exit_reason, net_pnl, status, {trigger} FROM {table}{where}"
+    ).fetchall()
+    out = []
+    for trade_id, index_symbol, signal, strike, entry_time, entry_price, spot_value, exit_time, exit_price, reason, net, status, trig in rows:
+        entry = to_ist(entry_time)
+        if entry is None or not _in_range(entry.date(), since, until):
+            continue
+        closed = status == "CLOSED"
+        out.append(TradePoint(
+            str(trade_id), str(index_symbol or ""), str(signal or ""), int(strike) if strike is not None else None,
+            entry, float(entry_price or 0), float(spot_value) if spot_value else None,
+            to_ist(exit_time) if closed else None, float(exit_price) if closed and exit_price is not None else None,
+            str(reason or "") if closed else "OPEN", float(net) if closed and net is not None else None,
+            str(trig) if trig else None,
+        ))
+    out.sort(key=lambda p: p.entry)
+    return out
+
+
+def _parse_answer(response_text: Optional[str], error: Optional[str]) -> dict:
+    if error or not response_text:
+        return {"decision": "ERROR", "failed": [], "reason": (error or "no reply")[:160]}
+    try:
+        data = json.loads(response_text[response_text.index("{"): response_text.rindex("}") + 1])
+    except (ValueError, json.JSONDecodeError):
+        return {"decision": "UNREADABLE", "failed": [], "reason": response_text[:160]}
+    checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
+    failed = [name for name in CHECK_NAMES if checks.get(name) is not True]
+    decision = str(data.get("decision") or "NONE").upper()
+    if decision in {"BUY_CE", "BUY_PE"} and failed:
+        decision = f"{decision} -> NONE (a check was false)"
+    return {"decision": decision, "failed": failed, "reason": str(data.get("reasoning") or "")[:160]}
+
+
+def shadow_answers_at(conn: sqlite3.Connection, points: list[TradePoint]) -> dict[str, dict]:
+    """trade_id -> the shadow Orchestrator's answer in the same cycle as that
+    real entry. Matched by the prompt log's cycle_id via the real
+    Orchestrator row the trade was attached to; when that link is missing,
+    the shadow answer for the same index logged within 5 minutes after the
+    entry (the shadow runs after the real entries in each cycle)."""
+    if not points or not _table_exists(conn, "agentic_ai_prompt_logs"):
+        return {}
+    rows = conn.execute(
+        "SELECT timestamp, cycle_id, variant, role, index_symbol, trade_id, response_text, error "
+        "FROM agentic_ai_prompt_logs WHERE role = 'ORCHESTRATOR'"
+    ).fetchall()
+    cycle_of_trade = {trade_id: cycle for _, cycle, variant, _, _, trade_id, _, _ in rows if variant == "CURRENT" and trade_id}
+    shadow_rows = [(to_ist(ts), cycle, index_symbol, text, error)
+                   for ts, cycle, variant, _, index_symbol, _, text, error in rows if variant == "SHADOW"]
+    out = {}
+    for point in points:
+        match = None
+        cycle = cycle_of_trade.get(point.trade_id)
+        if cycle:
+            match = next((r for r in shadow_rows if r[1] == cycle and r[2] == point.index_symbol), None)
+        if match is None:
+            window = [r for r in shadow_rows if r[0] is not None and r[2] == point.index_symbol
+                      and timedelta(minutes=-1) <= r[0] - point.entry <= timedelta(minutes=5)]
+            match = min(window, key=lambda r: abs((r[0] - point.entry).total_seconds()), default=None)
+        if match is not None:
+            answer = _parse_answer(match[3], match[4])
+            answer["at"] = match[0]
+            out[point.trade_id] = answer
+    return out
+
+
+def _point_line(point: TradePoint) -> str:
+    spot = f" (spot {point.spot:,.2f})" if point.spot else ""
+    strike = f" {point.strike}" if point.strike is not None else ""
+    head = f"  {point.entry:%d-%b %H:%M}  {point.index_symbol} {point.signal}{strike}  in {point.entry_price:,.2f}{spot}"
+    if point.exit is None:
+        return head + "  -> still open"
+    exit_price = f"{point.exit_price:,.2f}" if point.exit_price is not None else "?"
+    net = _money(point.net) if point.net is not None else "?"
+    return head + f"  -> {point.exit:%H:%M} out {exit_price}  {point.exit_reason}  net Rs {net}"
+
+
+def print_points(real: list[TradePoint], shadow: list[TradePoint], answers: dict[str, dict]) -> None:
+    print("\nEntry and exit points -- NEW (shadow)")
+    print("-" * 78)
+    if not shadow:
+        print("  none")
+    for point in shadow:
+        print(_point_line(point))
+        if point.trigger:
+            print(f"      trigger: {point.trigger}")
+    print("\nEntry and exit points -- CURRENT (real), with the shadow's answer in the same cycle")
+    print("-" * 78)
+    if not real:
+        print("  none")
+    for point in real:
+        print(_point_line(point))
+        answer = answers.get(point.trade_id)
+        if answer is None:
+            print("      shadow: no answer logged for this cycle")
+            continue
+        failed = f"; failed: {', '.join(answer['failed'])}" if answer["failed"] else ""
+        print(f"      shadow: {answer['decision']}{failed}")
+        if answer["reason"]:
+            print(f"        \"{answer['reason']}\"")
 
 
 def _money(value: float) -> str:
@@ -307,26 +453,36 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--input-price", type=float, help="USD per 1M input tokens for the live model")
     parser.add_argument("--output-price", type=float, help="USD per 1M output tokens for the live model")
     parser.add_argument("--usd-inr", type=float, default=85.0)
+    parser.add_argument("--day", help="YYYY-MM-DD; limit the whole report to this one day")
     args = parser.parse_args(argv)
 
     conn = sqlite3.connect(args.db)
     try:
-        if args.since:
+        until = date.fromisoformat(args.day) if args.day else None
+        if args.day:
+            since = until
+        elif args.since:
             since = date.fromisoformat(args.since)
         else:
             first = conn.execute("SELECT MIN(entry_time) FROM agentic_shadow_trades").fetchone() if _table_exists(conn, "agentic_shadow_trades") else None
             first_ist = to_ist(first[0]) if first and first[0] else None
             if first_ist is None:
                 print("No shadow trades yet -- tick 'Run the rewritten prompts as a paper-only shadow' on Agentic AI > Settings.")
-                costs = prompt_costs(conn, date.today() - timedelta(days=30), args.input_price, args.output_price, args.usd_inr)
+                window_start = date.today() - timedelta(days=30)
+                costs = prompt_costs(conn, window_start, args.input_price, args.output_price, args.usd_inr)
                 if costs:
-                    print_report([], [], 0, date.today() - timedelta(days=30), costs)
+                    print_report([], [], 0, window_start, costs)
+                    real_points = load_points(conn, shadow=False, since=window_start, until=None)
+                    print_points(real_points, [], shadow_answers_at(conn, real_points))
                 return 0
             since = first_ist.date()
-        current = load_current(conn, since)
-        shadow, open_shadow = load_shadow(conn, since)
-        costs = prompt_costs(conn, since, args.input_price, args.output_price, args.usd_inr)
+        current = load_current(conn, since, until)
+        shadow, open_shadow = load_shadow(conn, since, until)
+        costs = prompt_costs(conn, since, args.input_price, args.output_price, args.usd_inr, until)
         print_report(current, shadow, open_shadow, since, costs)
+        real_points = load_points(conn, shadow=False, since=since, until=until)
+        print_points(real_points, load_points(conn, shadow=True, since=since, until=until),
+                     shadow_answers_at(conn, real_points))
     finally:
         conn.close()
     return 0

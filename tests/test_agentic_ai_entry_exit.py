@@ -340,6 +340,20 @@ def test_compute_technical_features_real_computation_from_a_trending_series():
     assert features.ema9 > features.ema21
 
 
+def test_compute_technical_features_carries_last_10_minutes_on_a_same_day_series():
+    db = _make_db()
+    index = _make_index()
+    smartapi = FakeSmartAPI(candle_rows=_trending_1m_rows(200, datetime(2026, 10, 25, 9, 15)))
+    now_ist = datetime(2026, 10, 25, 12, 0, tzinfo=IST)
+
+    features = _compute_technical_features(db, index, 22700.0, now_ist, smartapi)
+
+    assert features is not None and features.recent_activity is not None
+    assert features.recent_activity.window_end == now_ist.replace(tzinfo=None)
+    assert features.recent_activity.bars_in_window == 10
+    assert features.recent_activity.move_10m_percent is not None
+
+
 # ---------------------------------------------------------------------------
 # Prompt building
 # ---------------------------------------------------------------------------
