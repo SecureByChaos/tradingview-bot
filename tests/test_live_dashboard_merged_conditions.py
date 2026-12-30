@@ -6,6 +6,10 @@ keys, and no longer computes/exposes today_highlights at all (the rendering
 is gone from live_dashboard.html; get_autonomous_ai_today_highlights itself
 is left unwired in app/platform.py, same "unwire but don't delete" precedent
 used elsewhere in this project).
+
+30 Dec 2026: the conditions now come from get_agentic_ai_market_conditions
+(Agentic AI's own log/snapshot) -- Autonomous AI was paused 23 Dec and its
+log had frozen.
 """
 
 from __future__ import annotations
@@ -16,11 +20,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.dashboard_routes import _live_dashboard_data
-from app.db_models import AutonomousAILog, Base, IndexConfig
+from app.ai import agentic_snapshot
+from app.db_models import AgenticAILog, Base, IndexConfig
 from app.time_utils import utc_now
 
 
 def _make_session() -> Session:
+    agentic_snapshot.clear()
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(bind=engine)
     return Session(engine)
@@ -38,13 +44,12 @@ def _seed_index(db: Session, symbol: str, display_name: str) -> None:
 
 def _seed_log(db: Session, *, index_name: str, trend_regime: str, adx: float) -> None:
     db.add(
-        AutonomousAILog(
+        AgenticAILog(
             timestamp=utc_now() - timedelta(minutes=1),
             index_name=index_name,
             raw_decision="NONE",
             trend_regime=trend_regime,
             adx=adx,
-            session_phase="MORNING_MOMENTUM",
             vwap_relation="ABOVE_VWAP",
         )
     )

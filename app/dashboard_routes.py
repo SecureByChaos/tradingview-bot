@@ -23,7 +23,7 @@ from app.db_models import AgenticAISettings, BotStatus, IndexConfig, PlatformSet
 from app.platform import (
     compute_performance_kpis,
     get_ai_origination_today_highlights,
-    get_autonomous_ai_market_conditions,
+    get_agentic_ai_market_conditions,
     get_dashboard_summary,
     get_index_intraday_charts,
     get_index_live_figures,
@@ -137,8 +137,12 @@ def _live_dashboard_data(db: Session, smartapi: object, live_feed_store: object)
     # established "unwire but don't delete" precedent (see the 15 Aug AI
     # Reviews/Alternatives removal entry) -- only this one call site, and the
     # per-poll DB work it did for a section nothing displays anymore, is gone.
+    # 30 Dec 2026: conditions now come from Agentic AI's own latest reading
+    # (get_agentic_ai_market_conditions). Autonomous AI was paused 23 Dec, so
+    # its log had frozen and the block showed a week-old reading as if live.
+    # get_autonomous_ai_market_conditions is kept, unwired, like the others.
     charts = get_index_intraday_charts(db)
-    conditions_by_symbol = {c["symbol"]: c for c in get_autonomous_ai_market_conditions(db)}
+    conditions_by_symbol = {c["symbol"]: c for c in get_agentic_ai_market_conditions(db)}
     for chart in charts:
         chart["conditions"] = conditions_by_symbol.get(chart["symbol"])
     return {

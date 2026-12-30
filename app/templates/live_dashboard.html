@@ -105,7 +105,8 @@ function conditionsBlockHtml(c) {
   return '<div class="chart-conditions">' +
     '<div style="font-size:.82rem;">' + status.emoji + ' ' + status.text +
     ' &middot; Regime: ' + humanize(c.trend_regime) + ' &middot; ADX: ' + adxText +
-    ' &middot; Session: ' + humanize(c.session_phase) + '</div>' +
+    // Agentic AI has no session phase (30 Dec 2026), so the part is omitted, not shown as "--".
+    (c.session_phase ? ' &middot; Session: ' + humanize(c.session_phase) : '') + '</div>' +
     '<div style="font-size:.78rem; margin-top:.15rem;">Spot vs VWAP: ' + humanize(c.vwap_relation) +
     ' &middot; Recent (~15m): ' + recentMove + '</div>' +
     chopLine + confidenceLine +

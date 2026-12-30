@@ -394,6 +394,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.agentic_log import record_entry_decision as record_agentic_decision
 from app.ai.agentic_prompt_log import attach_trade, call_label, prompt_log_cycle, record_call
+from app.ai.agentic_snapshot import record_features as record_condition_snapshot
 from app.ai.agentic_review import get_recent_lessons_text
 from app.ai.client import AIClient
 from app.ai.json_utils import extract_json_object
@@ -2674,6 +2675,9 @@ def run_agentic_entry_exit_checks(
                         logger.info("[AGENTIC_AI][TECH] %s: insufficient candle history this cycle", index.symbol)
                         continue
                     technical_features_by_index[index.symbol] = features
+                    # 30 Dec 2026: the dashboard's conditions block reads this
+                    # (display only; see app.ai.agentic_snapshot).
+                    record_condition_snapshot(index.symbol, features, utc_now())
                     with call_label("TECHNICAL", index_symbol=index.symbol):
                         technical_verdicts_by_index[index.symbol] = get_technical_verdict(
                             settings, index.display_name or index.symbol, features,

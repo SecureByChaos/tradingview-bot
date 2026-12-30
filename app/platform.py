@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from zoneinfo import ZoneInfo
 
 from app.database import SessionLocal
-from app.db_models import AIOriginationLog, AutonomousAILog, BotState, BotStatus, Candle, DailyStats, IndexConfig, IndexPriceTick, IndexSymbol, LogEvent, PlatformSettings, StrategyConfig, StrategyDailyStats, StrategyStats, StrategyTrade, StrategyTradeTick, TradeRecord, TradeResult, TradeStatus, TradingMode
+from app.ai import agentic_snapshot
+from app.db_models import AgenticAILog, AIOriginationLog, AutonomousAILog, BotState, BotStatus, Candle, DailyStats, IndexConfig, IndexPriceTick, IndexSymbol, LogEvent, PlatformSettings, StrategyConfig, StrategyDailyStats, StrategyStats, StrategyTrade, StrategyTradeTick, TradeRecord, TradeResult, TradeStatus, TradingMode
 from app.market_context import ADX_NO_TREND, ADX_TRENDING
 from app.market_data import ONE_MINUTE, load_bars
 from app.signal_validation import check_market_hours
@@ -943,6 +944,83 @@ def get_autonomous_ai_market_conditions(db: Session) -> list[dict[str, Any]]:
             entry["chop_efficiency_ratio"] = latest.chop_efficiency_ratio
             entry["chop_label"] = _classify_chop(latest.chop_efficiency_ratio)
             entry["confidence"] = latest.confidence
+        conditions.append(entry)
+    return conditions
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    """SQLite hands DateTime(timezone=True) back naive; the stored value is UTC."""
+    if value is None:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=ZoneInfo("UTC"))
+
+
+def get_agentic_ai_market_conditions(db: Session) -> list[dict[str, Any]]:
+    """Latest Agentic AI market reading per enabled index, for the live
+    dashboard's conditions block. Replaced get_autonomous_ai_market_conditions
+    there on 30 Dec 2026: Autonomous AI was paused 23 Dec, so that block had
+    frozen at a week-old reading while still looking live.
+
+    Two sources, newest wins, both zero-new-computation reads:
+      * app.ai.agentic_snapshot -- the features run_agentic_entry_exit_checks
+        computed for this index on its latest 5-minute cycle (written every
+        cycle, including while a position is open, but empty after a restart
+        until the next cycle);
+      * the latest agentic_ai_logs row (survives restarts, but written only
+        when the Orchestrator reached a decision, and carries no recent move).
+    Confidence comes from today's latest agentic_ai_logs row only, so an old
+    decision's confidence is never shown as today's.
+
+    Agentic AI has no session-phase concept, so session_phase is always None
+    (the dashboard omits it). An index whose entries are paused and has nothing
+    open is skipped by the cycle, so its reading ages honestly -- the
+    "Last snapshot" age shows how old it is."""
+    today = today_ist()
+    conditions: list[dict[str, Any]] = []
+    for index in db.scalars(select(IndexConfig).where(IndexConfig.enabled.is_(True)).order_by(IndexConfig.symbol)):
+        entry: dict[str, Any] = {
+            "symbol": index.symbol,
+            "display_name": index.display_name or index.symbol,
+            "trend_regime": None,
+            "adx": None,
+            "session_phase": None,
+            "vwap_relation": None,
+            "recent_price_change_percent": None,
+            "last_updated": None,
+            "tradability": "UNKNOWN",
+            "chop_efficiency_ratio": None,
+            "chop_label": "UNKNOWN",
+            "confidence": None,
+        }
+        log_row = db.scalar(
+            select(AgenticAILog)
+            .where(AgenticAILog.index_name == index.symbol)
+            .order_by(AgenticAILog.timestamp.desc())
+            .limit(1)
+        )
+        log_time = _as_utc(log_row.timestamp) if log_row is not None else None
+        snapshot = agentic_snapshot.latest(index.symbol)
+        snapshot_time = _as_utc(snapshot.recorded_at) if snapshot is not None else None
+
+        if snapshot is not None and (log_time is None or snapshot_time >= log_time):
+            entry["trend_regime"] = snapshot.trend_regime
+            entry["adx"] = snapshot.adx
+            entry["vwap_relation"] = snapshot.vwap_relation
+            entry["recent_price_change_percent"] = snapshot.recent_price_change_percent
+            entry["chop_efficiency_ratio"] = snapshot.chop_efficiency_ratio
+            entry["last_updated"] = iso_utc(snapshot_time)
+        elif log_row is not None:
+            entry["trend_regime"] = log_row.trend_regime
+            entry["adx"] = log_row.adx
+            entry["vwap_relation"] = log_row.vwap_relation
+            entry["chop_efficiency_ratio"] = log_row.chop_efficiency_ratio
+            entry["last_updated"] = iso_utc(log_time)
+
+        if entry["last_updated"] is not None:
+            entry["tradability"] = _classify_tradability(entry["adx"])
+            entry["chop_label"] = _classify_chop(entry["chop_efficiency_ratio"])
+        if log_row is not None and log_time is not None and to_ist(log_time).date() == today:
+            entry["confidence"] = log_row.confidence
         conditions.append(entry)
     return conditions
 

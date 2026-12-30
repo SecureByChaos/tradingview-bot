@@ -227,7 +227,9 @@ def prompt_costs(conn: sqlite3.Connection, since: date, input_price: Optional[fl
             else:
                 shadow_entries["NONE"] += 1
     if not per_day:
-        return None
+        # The table exists but nothing was logged in this window (e.g. --day for a
+        # session that hasn't traded yet) -- distinct from logging being switched off.
+        return {"empty": True}
 
     def rupees(p: float, c: float) -> Optional[float]:
         if input_price is None or output_price is None:
@@ -428,6 +430,9 @@ def print_report(current: list[Row], shadow: list[Row], open_shadow: int, since:
     if costs is None:
         print("No prompt logs yet -- tick 'Save every Agentic AI prompt and reply' on Agentic AI > Settings.")
         return
+    if costs.get("empty"):
+        print("No prompt logs in this date range -- nothing was recorded for these days (yet).")
+        return
     for variant in ("CURRENT", "SHADOW"):
         avg = costs["averages"][variant]
         cost_text = f", about Rs {avg['rupees']:,.0f}/day" if avg["rupees"] is not None else ""
@@ -470,7 +475,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print("No shadow trades yet -- tick 'Run the rewritten prompts as a paper-only shadow' on Agentic AI > Settings.")
                 window_start = date.today() - timedelta(days=30)
                 costs = prompt_costs(conn, window_start, args.input_price, args.output_price, args.usd_inr)
-                if costs:
+                if costs and not costs.get("empty"):
                     print_report([], [], 0, window_start, costs)
                     real_points = load_points(conn, shadow=False, since=window_start, until=None)
                     print_points(real_points, [], shadow_answers_at(conn, real_points))

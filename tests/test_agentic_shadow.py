@@ -673,3 +673,15 @@ def test_report_day_option_excludes_other_days(tmp_path, capsys):
     assert report.main(["--db", str(path), "--day", other]) == 0
     out = capsys.readouterr().out
     assert "BUY_CE 63100" not in out and "BUY_PE 62900" not in out
+
+
+def test_report_says_no_logs_in_range_rather_than_logging_off(tmp_path, capsys):
+    # 30 Dec 2026: --day for a session with no logs used to say "tick 'Save every
+    # Agentic AI prompt and reply'" even with logging on.
+    path = tmp_path / "t.db"
+    entry = _seed_points_db(path)
+    other = (entry + timedelta(hours=5, minutes=30) - timedelta(days=3)).date().isoformat()
+    assert report.main(["--db", str(path), "--day", other]) == 0
+    out = capsys.readouterr().out
+    assert "No prompt logs in this date range" in out
+    assert "tick 'Save every Agentic AI prompt and reply'" not in out
