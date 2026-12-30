@@ -299,6 +299,32 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Dashboard conditions read Agentic AI (not paused Autonomous AI) + scratch-exit hold replay (30 Dec 2026)
+
+**Found** 30 Dec: the dashboard's per-index conditions block showed "Last snapshot: 9986m ago" -- it read
+`autonomous_ai_logs`, frozen since Autonomous AI was paused 23 Dec, so the regime/ADX/choppy labels were a week old
+while looking live. **Fixed**: new `app/ai/agentic_snapshot.py` (in-memory, display-only, imports nothing from
+agentic/platform) holds the features `run_agentic_entry_exit_checks` already computes per index each cycle; new
+`app.platform.get_agentic_ai_market_conditions` shows the newer of that snapshot and the latest `agentic_ai_logs`
+row (the log alone goes quiet while a position is open and has no recent move; the snapshot is empty after a
+restart until the next cycle). Confidence only from today's log row. No session phase for Agentic AI, so the
+template omits "Session:" when null. `get_autonomous_ai_market_conditions` kept, unwired. A paused index with
+nothing open isn't computed, so its reading ages and the "Last snapshot" age says so.
+
+**Asked** after a 62900 trade was scratched at 11:57 (-3.65%) and the index then moved its way: would holding
+scratched trades longer pay? **Built** `scripts/agentic_scratch_hold_replay.py` (read-only): for every
+AGENTIC_SCRATCH_EXIT trade, continues from the real exit on archived 1-minute option candles under a longer scratch
+window (default 20/30/45 min: exit at T's close if never +1% since entry) and under no scratch at all, applying
+the exits that still run live per bar, adverse first: own stop/target, giveback stop 12%/30%, mid-range cap
+(default 2%/0.70, flags to change or disable), square-off 15:15; peak starts from the trade's real pre-exit peak.
+Reports replayed count, would-be winners, full stops, rupee change, day-bootstrap CI and both halves; `--list` per
+trade. Fill the archive first (after close): `python -m scripts.pull_option_candles --origin AGENTIC_AI
+--strike-band 0 --start ... --end ...` -- Angel keeps ~4 weeks of 1-minute history and nothing for expired
+contracts, so older scratch exits stay uncovered. Not replayed: the model's own HOLD/EXIT calls and the news kill
+switch. Ship a longer window (admin opt-in, origin-scoped) only on RELIABLY BETTER with enough days.
+Also: the shadow report now says "No prompt logs in this date range" instead of telling you to switch logging on
+when a `--day` simply has no logs. Not deployed.
+
 ### Agentic AI shadow: last-10-minutes data for fresh_trigger + entry/exit points in the report (28 Dec 2026)
 
 **Found** on the shadow's first real day (28 Dec): 63 shadow entry checks, 0 buys, `fresh_trigger` false on all 63, the
