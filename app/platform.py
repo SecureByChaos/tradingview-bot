@@ -955,13 +955,17 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value if value.tzinfo is not None else value.replace(tzinfo=ZoneInfo("UTC"))
 
 
+# Shorter than Agentic AI's 5-minute cycle, longer than one cycle's model calls.
+_SAME_CYCLE_WINDOW = timedelta(minutes=4)
+
+
 def get_agentic_ai_market_conditions(db: Session) -> list[dict[str, Any]]:
     """Latest Agentic AI market reading per enabled index, for the live
     dashboard's conditions block. Replaced get_autonomous_ai_market_conditions
     there on 30 Dec 2026: Autonomous AI was paused 23 Dec, so that block had
     frozen at a week-old reading while still looking live.
 
-    Two sources, newest wins, both zero-new-computation reads:
+    Two sources, latest cycle wins, both zero-new-computation reads:
       * app.ai.agentic_snapshot -- the features run_agentic_entry_exit_checks
         computed for this index on its latest 5-minute cycle (written every
         cycle, including while a position is open, but empty after a restart
@@ -1002,7 +1006,11 @@ def get_agentic_ai_market_conditions(db: Session) -> list[dict[str, Any]]:
         snapshot = agentic_snapshot.latest(index.symbol)
         snapshot_time = _as_utc(snapshot.recorded_at) if snapshot is not None else None
 
-        if snapshot is not None and (log_time is None or snapshot_time >= log_time):
+        # A cycle records its snapshot first and writes its decision a few
+        # seconds later, so the log row is usually the "newer" of the two while
+        # describing the same reading -- minus the recent move, which it has no
+        # column for. Prefer the snapshot unless the row is from a later cycle.
+        if snapshot is not None and (log_time is None or log_time - snapshot_time < _SAME_CYCLE_WINDOW):
             entry["trend_regime"] = snapshot.trend_regime
             entry["adx"] = snapshot.adx
             entry["vwap_relation"] = snapshot.vwap_relation

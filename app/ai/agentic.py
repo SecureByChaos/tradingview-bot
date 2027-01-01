@@ -419,7 +419,13 @@ from app.db_models import (
     TradeStatus,
     TradingMode,
 )
-from app.market_context import TrendContext, build_market_context, compute_trend_context, format_trend_context
+from app.market_context import (
+    TrendContext,
+    build_market_context,
+    compute_index_vwap,
+    compute_trend_context,
+    format_trend_context,
+)
 from app.market_data import (
     BAR_FRESHNESS_SECONDS,
     FIFTEEN_MINUTE,
@@ -1039,7 +1045,7 @@ _CANDLE_WARMUP_DAYS = 7
 _CANDLE_LOAD_LIMIT = 3000
 
 # 22 Nov 2026: Flow Confirmation Gate inputs (app.ai.autonomous's own
-# _compute_futures_vwap/_vwap_relation duplicated, not imported -- same
+# _vwap_relation duplicated, not imported -- same
 # "deliberately independent" convention this module already follows for
 # _trend_regime_label/_chop_label above). Same 0.1% band autonomous.py
 # already uses: within that band of VWAP is "too close to call," neither
@@ -1073,16 +1079,19 @@ def _vwap_relation(spot: float, vwap: Optional[float]) -> str:
     return "ABOVE_VWAP" if spot > vwap else "BELOW_VWAP"
 
 
-def _compute_futures_vwap(
-    db: Session, index: IndexConfig, option_finder: Any, smartapi: Any, now_ist: datetime
+def _compute_session_vwap(
+    db: Session, index: IndexConfig, index_bars_1m: list, option_finder: Any, smartapi: Any, now_ist: datetime
 ) -> Optional[float]:
-    """Today's session VWAP from the near-month futures contract's real
-    volume -- the exact mechanism and reasoning as app.ai.autonomous's
-    own _compute_futures_vwap (index-instrument candles report volume=0,
-    see CLAUDE.md), duplicated here rather than imported per this
-    module's "deliberately independent subsystems" convention. Fails
-    closed (returns None) on a missing contract, a failed fetch with
-    nothing already stored, or no real volume yet this session."""
+    """Today's session VWAP in INDEX points: the index's own prices weighted
+    by the near-month futures contract's real volume (index-instrument
+    candles report volume=0, see CLAUDE.md) -- app.market_context.
+    compute_index_vwap. Until 1 Jan 2027 this returned the VWAP of the
+    FUTURES prices and every caller compared index spot with it, so the
+    futures premium alone could read as "below VWAP" (app.ai.autonomous's
+    own _compute_futures_vwap still does that; it is paused). Fails closed
+    (returns None) on a missing contract, a failed fetch with nothing
+    already stored, no real volume yet this session, or index bars missing
+    for too much of that volume."""
     try:
         contract = option_finder.find_current_futures_contract(index)
     except Exception as exc:
@@ -1115,11 +1124,7 @@ def _compute_futures_vwap(
 
     bars = load_bars(db, futures_key, ONE_MINUTE)
     today_bars = [b for b in bars if b.ts_ist.date() == now_ist.date()]
-    total_volume = sum(b.volume for b in today_bars)
-    if not today_bars or total_volume <= 0:
-        return None
-    cumulative = sum(((b.high + b.low + b.close) / 3) * b.volume for b in today_bars)
-    return round(cumulative / total_volume, 2)
+    return compute_index_vwap([b for b in index_bars_1m if b.ts_ist.date() == now_ist.date()], today_bars)
 
 
 @dataclass(frozen=True)
@@ -1402,7 +1407,7 @@ def _compute_technical_features(
     vwap: Optional[float] = None
     if option_finder is not None:
         try:
-            vwap = _compute_futures_vwap(db, index, option_finder, smartapi, now_ist)
+            vwap = _compute_session_vwap(db, index, bars_1m, option_finder, smartapi, now_ist)
         except Exception as exc:
             logger.info("[AGENTIC_AI][TECH] %s: VWAP computation failed (%s), unavailable", index.symbol, exc)
 

@@ -21,7 +21,8 @@ from app.ai.agentic import (
     _AgentVerdict,
     _build_technical_prompt,
     _compute_flow_reading,
-    _compute_futures_vwap,
+    _compute_session_vwap,
+    _compute_technical_features,
     _FlowReading,
     _nearest_expiry,
     _oi_contradicts,
@@ -32,6 +33,8 @@ from app.ai.agentic import (
     check_agentic_entry,
 )
 from app.db_models import AgenticAISettings, Base, IndexConfig
+from app.market_context import compute_index_vwap
+from app.market_data import Bar, store_bars
 from app.models import OptionContract
 from app.time_utils import IST, to_ist, utc_now
 
@@ -123,32 +126,70 @@ def _chain_row(snapshot_ts, strike, option_type, oi, symbol="NIFTY", expiry="27N
 
 
 # ---------------------------------------------------------------------------
-# _compute_futures_vwap (duplicated from app.ai.autonomous)
+# _compute_session_vwap -- index prices weighted by futures volume
 # ---------------------------------------------------------------------------
 
 
-def test_compute_futures_vwap_from_real_volume():
+def _index_bar(ts: datetime, price: float) -> Bar:
+    return Bar(ts, price, price + 1, price - 1, price, 0.0)
+
+
+_FUTURES_CONTRACT = {"exchange": "NFO", "tradingsymbol": "X", "symboltoken": "999", "expiry": "28NOV2026"}
+
+
+def test_session_vwap_weights_index_prices_by_futures_volume():
     db = _make_db()
-    index = _make_index()
     now_ist = datetime(2026, 11, 22, 10, 0, tzinfo=IST)
     start = datetime(2026, 11, 22, 9, 15)
-    rows = [_futures_row(start, 100.0, 10.0), _futures_row(start + timedelta(minutes=1), 200.0, 30.0)]
-
-    class _FuturesSmartAPI(FakeSmartAPI):
-        def get_candles(self, *_a, **_k):
-            return rows
-
-    option_finder = FakeOptionFinder(_make_contract(), futures={"exchange": "NFO", "tradingsymbol": "X", "symboltoken": "999", "expiry": "28NOV2026"})
-    vwap = _compute_futures_vwap(db, index, option_finder, _FuturesSmartAPI(), now_ist)
+    # Futures trade 300 points above the index; only their volume may matter.
+    futures = [_futures_row(start, 400.0, 10.0), _futures_row(start + timedelta(minutes=1), 500.0, 30.0)]
+    index_bars = [
+        _index_bar(start - timedelta(days=1), 9999.0),  # yesterday: ignored
+        _index_bar(start, 100.0), _index_bar(start + timedelta(minutes=1), 200.0),
+    ]
+    option_finder = FakeOptionFinder(_make_contract(), futures=_FUTURES_CONTRACT)
+    vwap = _compute_session_vwap(db, _make_index(), index_bars, option_finder, FakeSmartAPI(candle_rows=futures), now_ist)
     assert vwap == 175.0  # (100*10 + 200*30) / 40
 
 
-def test_compute_futures_vwap_none_without_a_futures_contract():
-    db = _make_db()
-    index = _make_index()
+def test_session_vwap_none_without_a_futures_contract():
     option_finder = FakeOptionFinder(_make_contract(), futures=None)
-    vwap = _compute_futures_vwap(db, index, option_finder, FakeSmartAPI(), _ist_now())
-    assert vwap is None
+    assert _compute_session_vwap(_make_db(), _make_index(), [], option_finder, FakeSmartAPI(), _ist_now()) is None
+
+
+def test_rising_index_reads_above_vwap_despite_a_futures_premium():
+    """1 Jan 2027: Bank Nifty climbed all morning while the agent was told
+    BELOW_VWAP, because the VWAP was of futures prices ~250 points higher."""
+    db = _make_db()
+    start = datetime(2026, 11, 20, 9, 15)
+    closes = [22000.0 + 2 * i for i in range(165)]
+    store_bars(db, "NIFTY", "ONE_MINUTE",
+               [_index_bar(start + timedelta(days=-1, minutes=i), 21600.0 + i) for i in range(375)])
+    store_bars(db, "NIFTY", "ONE_MINUTE", [_index_bar(start + timedelta(minutes=i), c) for i, c in enumerate(closes)])
+    store_bars(db, "NIFTY_FUT", "ONE_MINUTE",
+               [Bar(start + timedelta(minutes=i), c + 250, c + 251, c + 249, c + 250, 100.0) for i, c in enumerate(closes)])
+    now_ist = datetime(2026, 11, 20, 12, 0, tzinfo=IST)
+    spot = closes[-1]
+
+    features = _compute_technical_features(
+        db, _make_index(), spot, now_ist, FakeSmartAPI(), FakeOptionFinder(_make_contract(), futures=_FUTURES_CONTRACT)
+    )
+
+    assert features is not None
+    assert spot < sum(c + 250 for c in closes) / len(closes)  # the old comparison said BELOW
+    assert features.vwap_relation == "ABOVE_VWAP"
+    assert features.vwap == pytest.approx(sum(closes) / len(closes), abs=0.1)
+    assert _flow_gate_blocks("BUY_CE", spot, features)[0] is False
+
+
+def test_index_vwap_unavailable_when_index_bars_miss_too_much_volume():
+    start = datetime(2026, 11, 20, 9, 15)
+    futures = [Bar(start + timedelta(minutes=i), 1, 1, 1, 1, 100.0) for i in range(10)]
+    bars = [_index_bar(start + timedelta(minutes=i), 100.0) for i in range(10)]
+    assert compute_index_vwap(bars[:8], futures) == 100.0  # 80% covered
+    assert compute_index_vwap(bars[:7], futures) is None
+    assert compute_index_vwap(bars, []) is None
+    assert compute_index_vwap(bars, [Bar(start, 1, 1, 1, 1, 0.0)]) is None
 
 
 # ---------------------------------------------------------------------------

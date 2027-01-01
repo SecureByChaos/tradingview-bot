@@ -82,6 +82,42 @@ def compute_efficiency_ratio(bars_5m: list[Bar], lookback: int = CHOP_EFFICIENCY
     return round(net_change / path_length, 3)
 
 
+# Of the futures volume traded so far today, this share must fall on minutes the
+# index also has a bar for, or the blended VWAP is reported as unavailable
+# rather than computed from a partial day.
+INDEX_VWAP_MIN_VOLUME_COVERAGE = 0.8
+
+
+def compute_index_vwap(index_bars: list[Bar], futures_bars: list[Bar]) -> float | None:
+    """One session's VWAP in INDEX points: the index's own 1-minute typical
+    price weighted by the near-month futures contract's volume for the same
+    minute (the index itself reports no volume).
+
+    1 Jan 2027: replaces comparing index spot with a VWAP of FUTURES prices.
+    Futures normally trade above the index -- by hundreds of points on Bank
+    Nifty early in a monthly contract -- so that comparison read "below VWAP"
+    on days the index was plainly above its own average, which argued against
+    calls and for puts. Weighting index prices keeps both sides of the
+    comparison on the same scale whatever the premium is doing.
+
+    Callers pass one day's bars only. None when there is no futures volume, or
+    when too much of it falls on minutes the index has no bar for."""
+    index_by_minute = {b.ts_ist.replace(second=0, microsecond=0): b for b in index_bars}
+    total_volume = matched_volume = price_volume = 0.0
+    for future in futures_bars:
+        if future.volume <= 0:
+            continue
+        total_volume += future.volume
+        bar = index_by_minute.get(future.ts_ist.replace(second=0, microsecond=0))
+        if bar is None:
+            continue
+        matched_volume += future.volume
+        price_volume += (bar.high + bar.low + bar.close) / 3 * future.volume
+    if total_volume <= 0 or matched_volume < INDEX_VWAP_MIN_VOLUME_COVERAGE * total_volume:
+        return None
+    return round(price_volume / matched_volume, 2)
+
+
 # 11 Sep 2026: compute_efficiency_ratio measures the trailing ~1 HOUR as a
 # whole -- if price moved cleanly in one direction for most of that hour and
 # only reversed in the last 2-3 bars, the reversal hasn't yet consumed enough
