@@ -80,6 +80,16 @@ def test_newer_snapshot_beats_older_log_row_but_confidence_still_from_today(db):
     assert entry["confidence"] == 0.66
 
 
+def test_same_cycle_log_row_does_not_hide_the_recent_move(db):
+    """The decision row is written seconds after the cycle's snapshot; it has
+    no recent-move column, so using it blanked "Recent (~15m)" (1 Jan 2027)."""
+    agentic_snapshot.record_features("BANKNIFTY", _features(), utc_now() - timedelta(minutes=3, seconds=20))
+    _log(db, minutes_ago=3, trend_regime="BEARISH", adx=27.0, confidence=0.82)
+    entry = get_agentic_ai_market_conditions(db)[0]
+    assert entry["recent_price_change_percent"] == -0.12
+    assert entry["confidence"] == 0.82
+
+
 def test_newer_log_row_beats_older_snapshot(db):
     agentic_snapshot.record_features("BANKNIFTY", _features(trend_regime="BEARISH"),
                                      utc_now() - timedelta(minutes=20))

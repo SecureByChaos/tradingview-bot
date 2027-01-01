@@ -299,6 +299,28 @@ python -m scripts.collect_option_chain --once --probe       # check broker field
 
 ## Current state / open items
 
+### Agentic AI's VWAP reading fixed: index price was compared with a FUTURES-price VWAP (1 Jan 2027)
+
+**Found** 1 Jan: dashboard and Agentic AI log both said Bank Nifty was BELOW VWAP at 10:22 while the chart showed it near
+the top of a rising morning. Since 22 Nov `_TechnicalFeatures.vwap` was the VWAP of near-month futures PRICES, and
+index spot was compared with it, so the futures premium alone could read as "below". Trades: before 23 Nov 86 calls /
+31 puts (+Rs 22,116 / -Rs 11,790); since then 38 / 123 (+Rs 3,412 / -Rs 3,800), and 114 of the 123 puts cite VWAP. A
+strong clue, not proof -- a falling market also means more puts.
+**Fixed**: `app.market_context.compute_index_vwap` weights the index's OWN 1-minute typical price by the futures
+contract's volume for the same minute, so both sides are in index points whatever the premium does. None when under 80%
+of futures volume falls on minutes the index has a bar for. `agentic._compute_futures_vwap` became
+`_compute_session_vwap`; the Technical prompt, the Flow Confirmation Gate, the shadow prompt, the decision log and the
+dashboard all read the corrected value with no prompt-wording change. Not a toggle: the old number was wrong. **Judge
+Agentic AI results fresh from the deploy day**; do not change another setting at the same time. NOT fixed:
+`app.ai.autonomous._compute_futures_vwap` has the same flaw (entry prompt and AUTONOMOUS_STRUCTURAL_EXIT) -- it is
+paused; fix it before ever re-enabling.
+**Built** `scripts/agentic_vwap_check.py` (read-only): old vs corrected side every 5 minutes of each stored session with
+the average futures premium, Agentic trades split by whether the corrected reading backed or contradicted them, and the
+same for logged decisions. It shows what the agent was told, not what it would have done instead.
+Also fixed: the dashboard's "Recent (~15m)" showed "--" after every decision, because the decision row (written seconds
+after the cycle's snapshot, no recent-move column) won "newest"; the snapshot is now preferred within one cycle (4 min).
+Not deployed.
+
 ### Dashboard conditions read Agentic AI (not paused Autonomous AI) + scratch-exit hold replay (30 Dec 2026)
 
 **Found** 30 Dec: the dashboard's per-index conditions block showed "Last snapshot: 9986m ago" -- it read
